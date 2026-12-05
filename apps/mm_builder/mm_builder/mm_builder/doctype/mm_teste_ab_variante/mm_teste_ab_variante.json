@@ -1,0 +1,60 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 17:40:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "chave",
+  "pagina",
+  "rota",
+  "peso"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "chave",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Variante",
+   "read_only": 1
+  },
+  {
+   "columns": 4,
+   "fieldname": "pagina",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Página",
+   "options": "Builder Page",
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "fieldname": "rota",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Rota",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "50",
+   "fieldname": "peso",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Peso",
+   "non_negative": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-04 17:40:00.000000",
+ "modified_by": "Administrator",
+ "module": "MM Builder",
+ "name": "MM Teste AB Variante",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

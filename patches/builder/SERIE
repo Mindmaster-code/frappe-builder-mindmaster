@@ -1,0 +1,18 @@
+# Série núcleo da MindMaster sobre builder v1.40.1: editor e renderização, sem nada específico da casa.
+# Ordem de aplicação = ordem das linhas. O criar-bench.sh confere BASE antes e ARVORE depois.
+0000-lockfile-workspaces.patch                  Lockfile dos workspaces e do submódulo para builds reproduzíveis
+0004-preview-fecha-chromium-no-job.patch        Encerrar o Chromium após a última captura de um job RQ
+0006-navegacao-livre-canvas.patch               Editor abre com Navegação livre desligada; rolagem vertical nativa; sem zoom por gesto
+0008-rolagem-canvas-responsivo.patch            Escala pela maior visão aberta e rolagem horizontal entre Desktop, Tablet e Mobile
+0009-formatacao-do-trecho-selecionado.patch     Formatação só no trecho selecionado; marcas preservadas ao sair da edição
+0010-alinhamento-de-imagem.patch                Alinhar imagem à esquerda, centro ou direita no contêiner, por breakpoint
+0011-upload-de-imagem-otimizada.patch           Enviar ou trocar imagem abaixo da URL, pelo upload do Builder
+0012-alinhamento-de-componentes.patch           Painel Alinhamento para imagens, contêineres e instâncias de componentes
+0013-painel-de-propriedades-simplificado.patch  Painel de propriedades com os controles mais usados; o resto em Avançado e na busca
+0014-edicao-geometria-canvas.patch              Mover com ⌘ + arrastar em Free; largura, altura e rotação no painel simples
+0015-guias-magneticas-canvas.patch              Guias magnéticas de bordas e centros durante ⌘ + arrastar; ⌥ Option solta
+0016-prioridade-do-css-importado.patch          Propriedades editadas no Builder vencem o CSS importado (camada mm-builder-imports)
+0017-otimiza-imagens-locais-ao-publicar.patch   Converter PNG e JPEG locais em WebP ao publicar, quando menor; originais preservados
+0018-proporcao-ao-redimensionar-imagens.patch   Shift mantém a proporção da imagem nas alças lateral e de canto
+0019-posicao-livre-preserva-layout.patch        Bloco em Free conserva o espaço no fluxo; deslocamento gravado por visualização
+0020-ordem-de-camadas.patch                     Avançar, recuar, trazer para frente e enviar para o fundo uma camada

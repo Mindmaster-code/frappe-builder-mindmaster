@@ -1,0 +1,27 @@
+# Instalar:
+#   sudo install -m 755 nginx/frappe-builder-cache-purga.py /usr/local/sbin/
+#   sudo install -m 644 nginx/frappe-builder-cache-purga.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now frappe-builder-cache-purga
+# Rollback:
+#   sudo systemctl disable --now frappe-builder-cache-purga
+[Unit]
+Description=Limpa o micro-cache de páginas do nginx quando o Frappe Builder publica
+Documentation=file:/usr/local/sbin/frappe-builder-cache-purga.py
+After=nginx.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/frappe-builder-cache-purga.py
+Restart=always
+RestartSec=5
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/cache/nginx/frappe
+
+[Install]
+WantedBy=multi-user.target

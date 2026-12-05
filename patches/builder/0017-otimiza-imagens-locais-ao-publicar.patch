@@ -1,0 +1,145 @@
+diff --git a/builder/api.py b/builder/api.py
+index dc4d357..8cbb5dd 100644
+--- a/builder/api.py
++++ b/builder/api.py
+@@ -1,10 +1,12 @@
+ import os
+ import re
++from hashlib import sha256
+ from io import BytesIO
+ from itertools import count
++from pathlib import Path
+ from types import FunctionType, MethodType, ModuleType
+ from typing import Any
+-from urllib.parse import quote, unquote, urlparse
++from urllib.parse import quote, unquote, urlparse, urlsplit
+ 
+ import frappe
+ from frappe import _
+@@ -14,7 +16,7 @@ from frappe.core.doctype.file.utils import delete_file
+ from frappe.model.document import Document
+ from frappe.utils.caching import redis_cache
+ from frappe.utils.safe_exec import NamespaceDict, get_safe_globals
+-from PIL import Image
++from PIL import Image, ImageOps
+ from werkzeug.wrappers import Response
+ 
+ from builder import builder_analytics
+@@ -179,6 +181,73 @@ KEEP_AS_IS = {"image/svg+xml": "svg", "image/gif": "gif"}
+ MAX_IMAGE_EDGE = 2048
+ 
+ 
++def save_as_webp(image: Image.Image, target: str | BytesIO) -> None:
++	# thumbnail only shrinks, including for assets delivered to high-density screens.
++	image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
++	image.save(target, "WEBP")
++
++
++def optimize_page_images(blocks: str | None) -> str | None:
++	"""Use a smaller copy of local JPEG and PNG image blocks when publishing."""
++	if not blocks or not frappe.get_cached_value("Builder Settings", "Builder Settings", "auto_convert_images_to_webp"):
++		return blocks
++
++	tree = frappe.parse_json(blocks)
++	optimized = {}
++
++	def walk(nodes):
++		for block in nodes:
++			attrs = block.get("attributes") or {}
++			if (block.get("originalElement") or block.get("element")) == "img" and not (
++				attrs.get("srcset") or (block.get("customAttributes") or {}).get("srcset")
++			):
++				for key in ("src", "darkSrc"):
++					url = attrs.get(key)
++					if isinstance(url, str) and url.startswith(("/files/", "/assets/")):
++						if url not in optimized:
++							optimized[url] = _optimize_local_page_image(url)
++						attrs[key] = optimized[url]
++			walk(block.get("children") or [])
++
++	walk(tree if isinstance(tree, list) else [tree])
++	if all(source == result for source, result in optimized.items()):
++		return blocks
++	return compact_json(tree)
++
++
++def _optimize_local_page_image(url: str) -> str:
++	parsed = urlsplit(url)
++	if parsed.query or parsed.fragment:
++		return url
++	prefix, _, name = unquote(parsed.path).lstrip("/").partition("/")
++	if prefix not in ("files", "assets") or Path(name).suffix.lower() not in (".png", ".jpg", ".jpeg"):
++		return url
++	directory = ("public", "files") if prefix == "files" else ("..", "assets")
++	try:
++		root = Path(frappe.get_site_path(*directory)).resolve()
++		path = (root / name).resolve()
++		if not path.is_relative_to(root):
++			return url
++		with path.open("rb") as source:
++			content = source.read(MAX_ASSET_BYTES + 1)
++		if len(content) > MAX_ASSET_BYTES:
++			return url
++		file_name = f"builder-web-{sha256(content).hexdigest()[:24]}.webp"
++		if existing := frappe.db.get_value("File", {"file_name": file_name, "is_private": 0}, "file_url"):
++			return existing
++		with Image.open(BytesIO(content)) as image:
++			if image.format not in ("JPEG", "PNG") or getattr(image, "is_animated", False):
++				return url
++			buffer = BytesIO()
++			save_as_webp(ImageOps.exif_transpose(image), buffer)
++		if buffer.tell() < len(content):
++			return save_imported_asset(file_name, buffer.getvalue())
++	except (OSError, ValueError, Image.DecompressionBombError, frappe.PermissionError):
++		# A source that cannot be converted remains on the page.
++		pass
++	return url
++
++
+ def import_remote_asset(url: str) -> str:
+ 	import hashlib
+ 
+@@ -241,12 +310,6 @@ def convert_to_webp(image_url: str | None = None, file_doc: Document | None = No
+ 	def get_extension(filename: str) -> str:
+ 		return filename.split(".")[-1].lower() if "." in filename else ""
+ 
+-	def save_as_webp(image, path: str | BytesIO) -> None:
+-		# a 5000px original costs ~100MB decoded and thrashes the browser's image cache,
+-		# so the canvas re-decodes it on every pan; thumbnail() only ever shrinks
+-		image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
+-		image.save(path, "WEBP")
+-
+ 	def to_webp_url(url: str, extn: str) -> str:
+ 		return url.replace(extn, "webp")
+ 
+diff --git a/builder/builder/doctype/builder_page/builder_page.py b/builder/builder/doctype/builder_page/builder_page.py
+index 033a2e6..020805a 100644
+--- a/builder/builder/doctype/builder_page/builder_page.py
++++ b/builder/builder/doctype/builder_page/builder_page.py
+@@ -405,11 +405,14 @@ class BuilderPage(WebsiteGenerator):
+ 
+ 	@frappe.whitelist()
+ 	def publish(self):
++		from builder.api import optimize_page_images
++
+ 		is_first_publish = not self.published and not self.published_at
+ 		self.published = 1
+ 		self.staging = 0
+ 		self.published_at = now()
+ 		self.promote_draft_blocks()
++		self.blocks = optimize_page_images(self.blocks)
+ 		self.save()
+ 		capture(
+ 			"builder_page_published", "builder", properties=self.publish_event_properties(is_first_publish)
+@@ -424,8 +427,11 @@ class BuilderPage(WebsiteGenerator):
+ 		`mark_as_staging` instead, so a stale editor can't take a page off live by publishing."""
+ 		if self.published:
+ 			frappe.throw(frappe._("This page is live. Mark it as staging instead."))
++		from builder.api import optimize_page_images
++
+ 		self.staging = 1
+ 		self.promote_draft_blocks()
++		self.blocks = optimize_page_images(self.blocks)
+ 		self.save()
+ 		capture("builder_page_staged", "builder", properties={"page": self.name})
+ 		self.enqueue_preview_image()

@@ -1,0 +1,257 @@
+diff --git a/frontend/src/components/BlockProperties.vue b/frontend/src/components/BlockProperties.vue
+index 26300d8..7d604d5 100644
+--- a/frontend/src/components/BlockProperties.vue
++++ b/frontend/src/components/BlockProperties.vue
+@@ -91,6 +91,7 @@ const basicLabels: Record<BasicPropertyGroup, string> = {
+ 	image: __("Imagem"),
+ 	link: __("Link"),
+ 	alignment: __("Alinhamento"),
++	layer: __("Camadas"),
+ 	background: __("Fundo"),
+ 	size: __("Tamanho e rotação"),
+ 	appearance: __("Aparência"),
+diff --git a/frontend/src/components/BlockPropertySections/PositionSection.ts b/frontend/src/components/BlockPropertySections/PositionSection.ts
+index fabc014..6b566ab 100644
+--- a/frontend/src/components/BlockPropertySections/PositionSection.ts
++++ b/frontend/src/components/BlockPropertySections/PositionSection.ts
+@@ -1,4 +1,5 @@
+ import BlockPositionHandler from "@/components/BlockPositionHandler.vue";
++import LayerOrderControl from "@/components/Controls/LayerOrderControl.vue";
+ import blockController from "@/utils/blockController";
+ import { __ } from "@/translation";
+ 
+@@ -10,6 +11,17 @@ const positionSectionProperties = [
+ 		getProps: () => {},
+ 		usedStyleProperties: ["bottom", "left", "position", "right", "top"],
+ 	},
++	{
++		component: LayerOrderControl,
++		basic: { group: "layer" } as const,
++		condition: () => {
++			const siblings = blockController.getFirstSelectedBlock()?.getParentBlock()?.getChildren();
++			return Boolean(siblings && siblings.length > 1);
++		},
++		searchKeyWords:
++			"Camadas, Layer, Z-Index, Avançar uma camada, Recuar uma camada, Trazer para frente, Enviar para o fundo",
++		usedStyleProperties: ["z-index"],
++	},
+ ];
+ 
+ export default {
+diff --git a/frontend/src/components/BlockPropertySections/index.ts b/frontend/src/components/BlockPropertySections/index.ts
+index 6b89315..21f41ce 100644
+--- a/frontend/src/components/BlockPropertySections/index.ts
++++ b/frontend/src/components/BlockPropertySections/index.ts
+@@ -23,7 +23,7 @@ import { createRegistry, type RegistryItem } from "@/utils/createRegistry";
+ import type { Component, ComputedRef } from "vue";
+ 
+ export type BasicPropertyGroup =
+-	"component" | "text" | "image" | "link" | "alignment" | "background" | "size" | "appearance";
++	"component" | "text" | "image" | "link" | "alignment" | "layer" | "background" | "size" | "appearance";
+ 
+ export type BasicProperty = {
+ 	group: BasicPropertyGroup;
+diff --git a/frontend/src/components/Controls/LayerOrderControl.vue b/frontend/src/components/Controls/LayerOrderControl.vue
+new file mode 100644
+index 0000000..5928bca
+--- /dev/null
++++ b/frontend/src/components/Controls/LayerOrderControl.vue
+@@ -0,0 +1,198 @@
++<template>
++	<div class="grid grid-cols-4 gap-1" role="group" :aria-label="__('Ordem das camadas')">
++		<Button
++			v-for="action in actions"
++			:key="action.move"
++			:icon="action.icon"
++			:title="action.label"
++			:aria-label="action.label"
++			:disabled="builderStore.readOnlyMode || !canMove(action.move)"
++			variant="subtle"
++			@click="moveLayer(action.move)" />
++	</div>
++</template>
++
++<script setup lang="ts">
++import type Block from "@/block";
++import useBuilderStore from "@/stores/builderStore";
++import useCanvasStore from "@/stores/canvasStore";
++import { __ } from "@/translation";
++import blockController from "@/utils/blockController";
++import { findBlockElement } from "@/utils/blockPosition";
++import { Button, toast } from "frappe-ui";
++import { ref, watchPostEffect } from "vue";
++
++type Move = "forward" | "backward" | "front" | "back";
++
++type Layer = {
++	block: Block;
++	element: HTMLElement | SVGElement;
++	index: number;
++	order: number;
++	level: number;
++	stacksAtZero: boolean;
++	needsPosition: boolean;
++};
++
++const actions = [
++	{ move: "forward", icon: "lucide-arrow-up", label: __("Avançar uma camada") },
++	{ move: "backward", icon: "lucide-arrow-down", label: __("Recuar uma camada") },
++	{ move: "front", icon: "lucide-arrow-up-to-line", label: __("Trazer para frente") },
++	{ move: "back", icon: "lucide-arrow-down-to-line", label: __("Enviar para o fundo") },
++] as const;
++
++const canvasStore = useCanvasStore();
++const builderStore = useBuilderStore();
++const selectionRank = ref(-1);
++const layerCount = ref(0);
++
++function sourceOrder(a: Layer, b: Layer) {
++	return a.order - b.order || a.index - b.index;
++}
++
++function paintOrder(a: Layer, b: Layer) {
++	return (
++		a.level - b.level ||
++		(a.level === 0 ? Number(a.stacksAtZero) - Number(b.stacksAtZero) : 0) ||
++		sourceOrder(a, b)
++	);
++}
++
++function readLayers(selected: Block, breakpoint: string): Layer[] {
++	const parent = findBlockElement(selected, breakpoint)?.parentElement;
++	const siblings = selected.getParentBlock()?.getChildren();
++	if (!parent || !siblings) return [];
++
++	const blocks = new Map(siblings.map((block) => [block.blockId, block]));
++	const layout = getComputedStyle(parent).display;
++	const isFlexOrGrid = layout.includes("flex") || layout.includes("grid");
++	const layers: Layer[] = [];
++	for (const [index, element] of Array.from(parent.children).entries()) {
++		if (!(element instanceof HTMLElement || element instanceof SVGElement)) continue;
++		const block = blocks.get(element.dataset.blockId ?? "");
++		if (!block || element.dataset.breakpoint !== breakpoint) continue;
++
++		const style = getComputedStyle(element);
++		if (style.display === "none" || style.display === "contents" || style.visibility !== "visible") continue;
++		const needsPosition = style.position === "static" && !isFlexOrGrid;
++		const stacksAtZero =
++			style.position !== "static" ||
++			(isFlexOrGrid && style.zIndex !== "auto") ||
++			Number(style.opacity) < 1 ||
++			style.isolation === "isolate" ||
++			style.mixBlendMode !== "normal" ||
++			[
++				style.transform,
++				style.translate,
++				style.rotate,
++				style.scale,
++				style.filter,
++				style.backdropFilter,
++				style.clipPath,
++				style.maskImage,
++			].some((value) => value && value !== "none");
++		layers.push({
++			block,
++			element,
++			index,
++			order: isFlexOrGrid ? Number(style.order) : 0,
++			level: needsPosition ? 0 : Number(style.zIndex) || 0,
++			stacksAtZero,
++			needsPosition,
++		});
++	}
++	return layers.sort(paintOrder);
++}
++
++function destination(move: Move, rank: number, count: number) {
++	switch (move) {
++		case "forward":
++			return Math.min(rank + 1, count - 1);
++		case "backward":
++			return Math.max(rank - 1, 0);
++		case "front":
++			return count - 1;
++		case "back":
++			return 0;
++	}
++}
++
++function canMove(move: Move) {
++	return (
++		selectionRank.value >= 0 &&
++		destination(move, selectionRank.value, layerCount.value) !== selectionRank.value
++	);
++}
++
++watchPostEffect(() => {
++	const [selected] = blockController.getSelectedBlocks();
++	const breakpoint = canvasStore.activeCanvas?.activeBreakpoint ?? "desktop";
++	// Track model updates, then measure the styles Vue has rendered for this breakpoint.
++	const parent = selected?.getParentBlock();
++	for (const block of parent ? [parent, ...parent.getChildren()] : []) {
++		block.getStyles(breakpoint);
++		block.getClasses();
++	}
++	const layers = selected ? readLayers(selected, breakpoint) : [];
++	layerCount.value = layers.length;
++	selectionRank.value = layers.findIndex((layer) => layer.block.blockId === selected?.blockId);
++});
++
++function changesForMove(layers: Layer[], rank: number, nextRank: number) {
++	const lowest = Math.min(0, layers[0].level);
++	const [selected] = layers.splice(rank, 1);
++	layers.splice(nextRank, 0, selected);
++	const changes = new Map<Layer, number>();
++	let previous = layers[nextRank - 1];
++	for (const layer of layers.slice(nextRank)) {
++		// Leave the remaining siblings alone as soon as their current order fits.
++		if (layer !== selected && paintOrder(previous, layer) < 0) break;
++		const sameLevel =
++			previous && paintOrder(previous, { ...layer, level: previous.level, stacksAtZero: true }) < 0;
++		const level = previous ? previous.level + (sameLevel ? 0 : 1) : lowest;
++		if (level > 2147483647) {
++			return new Map(layers.map((entry, index) => [entry, lowest + index]));
++		}
++		if (layer.level !== level || (level === 0 && !layer.stacksAtZero)) changes.set(layer, level);
++		previous = { ...layer, level, stacksAtZero: true };
++	}
++	return changes;
++}
++
++function reanchorsChild(element: HTMLElement | SVGElement) {
++	return Array.from(element.querySelectorAll("*")).some(
++		(child) =>
++			child instanceof HTMLElement &&
++			getComputedStyle(child).position === "absolute" &&
++			child.offsetParent &&
++			!element.contains(child.offsetParent),
++	);
++}
++
++function moveLayer(move: Move) {
++	const [selected, second] = blockController.getSelectedBlocks();
++	if (!selected || second || builderStore.readOnlyMode) return;
++	const layers = readLayers(selected, canvasStore.activeCanvas?.activeBreakpoint ?? "desktop");
++	const rank = layers.findIndex((layer) => layer.block.blockId === selected.blockId);
++	const nextRank = destination(move, rank, layers.length);
++	if (rank < 0 || nextRank === rank) return;
++
++	const changes = changesForMove(layers, rank, nextRank);
++	for (const layer of changes.keys()) {
++		if (layer.needsPosition && reanchorsChild(layer.element)) {
++			toast.warning(__("Esta ordem mudaria a posição de um elemento interno."));
++			return;
++		}
++	}
++	for (const [layer, level] of changes) {
++		if (layer.needsPosition) {
++			const style = getComputedStyle(layer.element);
++			for (const edge of ["top", "right", "bottom", "left"] as const) {
++				if (style[edge] !== "auto") layer.block.setStyle(edge, "auto");
++			}
++			layer.block.setStyle("position", "relative");
++		}
++		layer.block.setStyle("zIndex", String(level));
++	}
++}
++</script>

@@ -1,0 +1,512 @@
+diff --git a/builder/builder/doctype/builder_page/builder_page.py b/builder/builder/doctype/builder_page/builder_page.py
+index 020805a..5432a5f 100644
+--- a/builder/builder/doctype/builder_page/builder_page.py
++++ b/builder/builder/doctype/builder_page/builder_page.py
+@@ -1191,14 +1191,17 @@ def generate_and_apply_styles(block: dict, state: dict, ancestor_font: str | Non
+ 	# Append styles for different states and devices
+ 	# Base
+ 	append_style(styles["base"]["regular"], style_tag, style_class)
++	append_free_position(styles["base"]["regular"], style_tag, style_class, device="desktop")
+ 	append_state_style(styles["base"]["state"], style_tag, style_class)
+ 
+ 	# Tablet
+ 	append_style(styles["tablet"]["regular"], style_tag, style_class, device="tablet")
++	append_free_position(styles["tablet"]["regular"], style_tag, style_class, device="tablet")
+ 	append_state_style(styles["tablet"]["state"], style_tag, style_class, device="tablet")
+ 
+ 	# Mobile
+ 	append_style(styles["mobile"]["regular"], style_tag, style_class, device="mobile")
++	append_free_position(styles["mobile"]["regular"], style_tag, style_class, device="mobile")
+ 	append_state_style(styles["mobile"]["state"], style_tag, style_class, device="mobile")
+ 
+ 	return style_class
+@@ -1645,6 +1648,28 @@ def append_style(style_obj, style_tag, style_class, device="desktop"):
+ 	style_tag.append(wrap_with_media_query(style_string, device))
+ 
+ 
++def append_free_position(styles, style_tag, style_class, device):
++	"""Free movement applies only at the device where it was saved."""
++	translate = styles.get("__freeTranslate")
++	if not isinstance(translate, str) or translate in ("none", "auto", ""):
++		return
++	if translate == "relative":
++		left, top = styles.get("__freeLeft"), styles.get("__freeTop")
++		if not isinstance(left, str) or not isinstance(top, str):
++			return
++		style = {"position": "relative", "left": left, "top": top, "right": "auto", "bottom": "auto"}
++	else:
++		style = {"translate": translate}
++	rule = f".{style_class} {{ {get_style(style)} }}"
++	if device == "mobile":
++		style_tag.append(wrap_with_media_query(rule, device))
++	elif device == "tablet":
++		query = f"({MOBILE_BREAKPOINT}px < width <= {DESKTOP_BREAKPOINT - 1}px)"
++		style_tag.append(f"@media only screen and {query} {{ {rule} }}")
++	else:
++		style_tag.append(f"@media only screen and (width > {DESKTOP_BREAKPOINT - 1}px) {{ {rule} }}")
++
++
+ def append_state_style(style_obj, style_tag, style_class, device="desktop"):
+ 	for key, value in style_obj.items():
+ 		if ":" in key:
+diff --git a/frontend/src/block.ts b/frontend/src/block.ts
+index 68a11a4..43d9633 100644
+--- a/frontend/src/block.ts
++++ b/frontend/src/block.ts
+@@ -7,7 +7,7 @@ import {
+ 	syncBlockWithComponent,
+ } from "@/utils/block/componentInstance";
+ import { findBlockInTree, resetBlock } from "@/utils/block/tree";
+-import BlockPosition, { findBlockElement } from "@/utils/blockPosition";
++import BlockPosition, { findBlockElement, type FreeOffset } from "@/utils/blockPosition";
+ import type { SpacingType } from "@/utils/cssUtils";
+ import {
+ 	addPxToNumber,
+@@ -519,6 +519,19 @@ class Block implements BlockOptions {
+ 		return styleMap[breakpoint as keyof typeof styleMap] || this.baseStyles;
+ 	}
+ 
++	getFreePosition(breakpoint = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop"): FreeOffset | null {
++		const styles = this.getStyleMapForBreakpoint(breakpoint);
++		const translate = styles.__freeTranslate;
++		if (translate === undefined) return this.referenceComponent?.getFreePosition(breakpoint) ?? null;
++		if (typeof translate !== "string" || translate === "auto") return null;
++		const left = styles.__freeLeft;
++		const top = styles.__freeTop;
++		if (translate === "relative" && typeof left === "string" && typeof top === "string") {
++			return { translate, left, top };
++		}
++		return { translate };
++	}
++
+ 	getStyleWithCascading(style: styleProperty, breakpoint: string): StyleValue | undefined {
+ 		if (this.isExtendedFromComponent()) {
+ 			const componentValue = this.referenceComponent?.getStyle(style, breakpoint, true, false);
+diff --git a/frontend/src/components/BlockEditor.vue b/frontend/src/components/BlockEditor.vue
+index 5ce6776..d724a6a 100644
+--- a/frontend/src/components/BlockEditor.vue
++++ b/frontend/src/components/BlockEditor.vue
+@@ -154,6 +154,7 @@ watchEffect(() => {
+ 	props.block.getStyle("bottom");
+ 	props.block.getStyle("right");
+ 	props.block.getStyle("position");
++	props.block.getFreePosition(props.breakpoint);
+ 	const parentBlock = props.block.getParentBlock();
+ 	parentBlock?.getStyle("display");
+ 	parentBlock?.getStyle("justifyContent");
+diff --git a/frontend/src/components/BlockPositionHandler.vue b/frontend/src/components/BlockPositionHandler.vue
+index 27bbbfa..f42d4c5 100644
+--- a/frontend/src/components/BlockPositionHandler.vue
++++ b/frontend/src/components/BlockPositionHandler.vue
+@@ -7,16 +7,7 @@
+ 			:setModelValue="setPosition"
+ 			defaultValue="static"
+ 			:enableStates="false"
+-			:options="[
+-				{ label: __('Auto'), value: 'static' },
+-				{ label: __('Free'), value: 'absolute' },
+-				{ label: __('Relative'), value: 'relative' },
+-				{
+-					label: __('Fixed'),
+-					value: 'fixed',
+-				},
+-				{ label: __('Sticky'), value: 'sticky' },
+-			]"></StylePropertyControl>
++			:options="positionOptions"></StylePropertyControl>
+ 		<div class="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2" v-if="showHandler">
+ 			<InlineInput
+ 				v-for="side in SIDES"
+@@ -47,14 +38,25 @@ import type { Axis, Side } from "@/utils/positionPins";
+ import { POSITION_UNIT_OPTIONS } from "@/utils/unitOptions";
+ import { computed, reactive } from "vue";
+ 
+-const position = computed(() => (blockController.getStyle("position") as string) || "static");
++const block = () => blockController.getFirstSelectedBlock();
++const blockPosition = (element?: null) => new BlockPosition(block(), element);
++const position = computed(() => blockPosition(null).mode);
++const free = computed(() => ["absolute", "fixed"].includes(position.value));
++const positionOptions = computed(() => [
++	{ label: __("Auto"), value: "static" },
++	...(!free.value ? [{ label: __("Free"), value: "free" }] : []),
++	{ label: __("Absolute"), value: "absolute" },
++	{ label: __("Relative"), value: "relative" },
++	{ label: __("Fixed"), value: "fixed" },
++	{ label: __("Sticky"), value: "sticky" },
++]);
+ 
+ const setPosition = (val: string | number | boolean) => {
+ 	if (typeof val === "string") blockPosition().setMode(val);
+ };
+ 
+ const showHandler = computed(() => {
+-	return ["absolute", "fixed", "sticky"].includes(position.value);
++	return free.value || position.value === "sticky";
+ });
+ 
+ const SIDES: Side[] = ["top", "right", "bottom", "left"];
+@@ -66,11 +68,6 @@ const SIDE_CELLS = {
+ };
+ const SIDE_LABELS = { top: __("Top"), right: __("Right"), bottom: __("Bottom"), left: __("Left") };
+ 
+-// a Free or Fixed block is placed by its pins; a sticky one only says how far it sticks
+-const free = computed(() => ["absolute", "fixed"].includes(position.value));
+-const block = () => blockController.getFirstSelectedBlock();
+-// without an element, for edits that don't measure
+-const blockPosition = (element?: null) => new BlockPosition(block(), element);
+ const pins = computed(() => blockPosition(null).pins);
+ // bumped when a side's edit is refused, so its field shows the value again
+ const refusals = reactive({ top: 0, right: 0, bottom: 0, left: 0 });
+diff --git a/frontend/src/components/BuilderBlock.vue b/frontend/src/components/BuilderBlock.vue
+index a0c9d68..9b4a6cd 100644
+--- a/frontend/src/components/BuilderBlock.vue
++++ b/frontend/src/components/BuilderBlock.vue
+@@ -43,6 +43,7 @@
+ </template>
+ <script setup lang="ts">
+ import type Block from "@/block";
++import { freeOffsetStyles } from "@/utils/blockPosition";
+ import { builderSettings } from "@/data/builderSettings";
+ import useBuilderStore from "@/stores/builderStore";
+ import useCanvasStore from "@/stores/canvasStore";
+@@ -272,6 +273,9 @@ const styles = computed(() => {
+ 		...dynamicStyles,
+ 	} as BlockStyleMap;
+ 
++	const free = props.block.getFreePosition(props.breakpoint);
++	if (free) Object.assign(styleMap, freeOffsetStyles(free));
++
+ 	if (!props.preview && isSelected.value && props.block.activeState) {
+ 		const [state] = props.block.activeState.split(":");
+ 
+@@ -295,6 +299,7 @@ const styles = computed(() => {
+ 	}
+ 
+ 	Object.keys(styleMap).forEach((key) => {
++		if (key.startsWith("__")) delete styleMap[key as styleProperty];
+ 		if (key.startsWith("hover:")) {
+ 			// state style preview on hover
+ 			// if (!isHovered.value) {
+diff --git a/frontend/src/utils/blockPosition.ts b/frontend/src/utils/blockPosition.ts
+index d037390..818df1e 100644
+--- a/frontend/src/utils/blockPosition.ts
++++ b/frontend/src/utils/blockPosition.ts
+@@ -28,6 +28,8 @@ const BREAKPOINTS = ["desktop", "tablet", "mobile"];
+ const SIDES = ["left", "right", "top", "bottom"] as const;
+ const CSS_DEFAULTS: Record<string, string> = { position: "static", translate: "none", transform: "none" };
+ 
++export type FreeOffset = { translate: string; left?: string; top?: string };
++
+ function narrowerBreakpoints() {
+ 	const active = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop";
+ 	return BREAKPOINTS.slice(BREAKPOINTS.indexOf(active) + 1);
+@@ -65,6 +67,10 @@ class BlockPosition {
+ 		return new BlockPins(this.read);
+ 	}
+ 
++	get mode() {
++		return this.block.getFreePosition() ? "free" : String(this.block.getStyle("position") || "static");
++	}
++
+ 	toggle(side: Side) {
+ 		const box = this.measure();
+ 		if (box) this.apply(this.pins.toggle(side, box));
+@@ -83,10 +89,20 @@ class BlockPosition {
+ 	}
+ 
+ 	setMode(mode: string) {
++		if (mode === this.mode) return;
+ 		const previous = this.block.getStyle("position") || "static";
++		if (mode === "free") {
++			this.setFreeOffset({ translate: "none" });
++			return;
++		}
++		if (this.mode === "free") {
++			const fallback = this.block.referenceComponent?.getFreePosition() ? { translate: "auto" } : null;
++			this.setFreeOffset(fallback);
++			if (mode === "static") return;
++		}
+ 		if (mode === previous) return;
+ 		if (mode === "absolute") {
+-			this.placeFree();
++			this.placeAbsolute();
+ 			return;
+ 		}
+ 
+@@ -113,18 +129,28 @@ class BlockPosition {
+ 		}
+ 	}
+ 
+-	// A drop switches to the existing Free (absolute) mode, using the containing
+-	// block chosen by the editor. Probe its origin after removing the source from
+-	// layout so flex/grid alignment and auto margins cannot jump on mouseup.
+-	placeFree(dx = 0, dy = 0, align?: (bounds: DOMRect) => { x?: number; y?: number }) {
+-		const scale = useCanvasStore().activeCanvas?.canvasProps?.scale || 1;
++	setFreeOffset(offset: FreeOffset | null) {
++		this.block.setStyle("__freeTranslate", offset?.translate ?? null);
++		this.block.setStyle("__freeLeft", offset?.left ?? null);
++		this.block.setStyle("__freeTop", offset?.top ?? null);
++	}
++
++	movePinnedBy(dx: number, dy: number, scale: number) {
++		const container =
++			this.element instanceof HTMLElement ? this.element.offsetParent : this.element?.parentElement;
++		const { x, y } = toLocalDelta(dx / scale, dy / scale, getElementRotation(container ?? null));
++		const move = this.startMove();
+ 		if (this.block.getStyle("position") === "absolute") {
+-			const container =
+-				this.element instanceof HTMLElement ? this.element.offsetParent : this.element?.parentElement;
+-			const { x, y } = toLocalDelta(dx / scale, dy / scale, getElementRotation(container ?? null));
+-			this.startMove()(x, y);
+-			return;
++			move(x, y);
++		} else {
++			const properties = SIDES.map((side) => this.block.getActiveStyleProperty(side));
++			preserveNarrowerStyles(this.block, properties, () => move(x, y));
+ 		}
++	}
++
++	// Probe the new origin when the user explicitly chooses absolute positioning.
++	private placeAbsolute() {
++		const scale = useCanvasStore().activeCanvas?.canvasProps?.scale || 1;
+ 		let parent = this.block.getParentBlock();
+ 		let parentElement = parent && findBlockElement(parent);
+ 		while (parent && parentElement && getComputedStyle(parentElement).display === "contents") {
+@@ -161,8 +187,8 @@ class BlockPosition {
+ 				if (centered) target.style.translate = "none";
+ 				const origin = target.getBoundingClientRect();
+ 				const offset = toLocalDelta(
+-					(before.left - origin.left + dx) / scale,
+-					(before.top - origin.top + dy) / scale,
++					(before.left - origin.left) / scale,
++					(before.top - origin.top) / scale,
+ 					rotation,
+ 				);
+ 				left = `${Math.round(offset.x)}px`;
+@@ -177,11 +203,9 @@ class BlockPosition {
+ 				}
+ 				// Changing auto sizes can also move the edge of a rotated block.
+ 				const after = target.getBoundingClientRect();
+-				// A reference in the flow can move when the dragged block becomes absolute.
+-				const alignment = align?.(after);
+ 				const correction = toLocalDelta(
+-					(alignment?.x ?? before.left + dx - after.left) / scale,
+-					(alignment?.y ?? before.top + dy - after.top) / scale,
++					(before.left - after.left) / scale,
++					(before.top - after.top) / scale,
+ 					rotation,
+ 				);
+ 				left = `${Math.round(parseFloat(left) + correction.x)}px`;
+@@ -268,7 +292,7 @@ class BlockPosition {
+ 		}
+ 	}
+ 
+-	// the block's box in its containing block: the parent's padding box for Free, the canvas
++	// the block's box in its containing block: the parent's padding box for absolute, the canvas
+ 	// frame (the window, once published) for Fixed
+ 	measure(): Box | null {
+ 		const element = this.element;
+@@ -326,6 +350,15 @@ class BlockPosition {
+ 	}
+ }
+ 
++// CSS translate preserves the element's place in the flow. Non-replaced inline
++// boxes cannot be transformed, so use relative insets for those instead.
++export function freeOffsetStyles({ translate, left, top }: FreeOffset) {
++	if (translate === "relative") {
++		return left && top ? { position: "relative", left, top, right: "auto", bottom: "auto" } : {};
++	}
++	return translate === "none" ? {} : { translate };
++}
++
+ export function findBlockElement(
+ 	block: Block,
+ 	breakpoint = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop",
+diff --git a/frontend/src/utils/freePositionGuides.ts b/frontend/src/utils/freePositionGuides.ts
+index ff8cd88..7f687c2 100644
+--- a/frontend/src/utils/freePositionGuides.ts
++++ b/frontend/src/utils/freePositionGuides.ts
+@@ -5,7 +5,7 @@ const ANCHORS = [0, 0.5, 1] as const;
+ type Axis = "x" | "y";
+ type Anchor = (typeof ANCHORS)[number];
+ type Reference = { element: Element; bounds: DOMRect; container: boolean };
+-type Match = { element: Element; from: Anchor; to: Anchor; coordinate: number; offset: number };
++type Match = { coordinate: number; offset: number };
+ type Alignment = { x: Match | undefined; y: Match | undefined };
+ 
+ function coordinate(bounds: DOMRect, axis: Axis, anchor: Anchor) {
+@@ -59,7 +59,7 @@ export function captureFreePositionGuides(source: Element) {
+ 					const position = coordinate(reference.bounds, axis, to);
+ 					const offset = position - moved;
+ 					if (Math.abs(offset) >= distance) continue;
+-					match = { element: reference.element, from, to, coordinate: position, offset };
++					match = { coordinate: position, offset };
+ 					distance = Math.abs(offset);
+ 				}
+ 			}
+@@ -69,13 +69,3 @@ export function captureFreePositionGuides(source: Element) {
+ 
+ 	return { area, snap: (dx: number, dy: number): Alignment => ({ x: closest("x", dx), y: closest("y", dy) }) };
+ }
+-
+-export function getAlignmentCorrection(bounds: DOMRect, alignment: Alignment) {
+-	function correction(axis: Axis) {
+-		const match = alignment[axis];
+-		if (!match?.element.isConnected) return;
+-		const reference = match.element.getBoundingClientRect();
+-		return coordinate(reference, axis, match.to) - coordinate(bounds, axis, match.from);
+-	}
+-	return { x: correction("x"), y: correction("y") };
+-}
+diff --git a/frontend/src/utils/useFreePositionDrag.ts b/frontend/src/utils/useFreePositionDrag.ts
+index 1c272da..98fdcdd 100644
+--- a/frontend/src/utils/useFreePositionDrag.ts
++++ b/frontend/src/utils/useFreePositionDrag.ts
+@@ -1,11 +1,66 @@
+ import type Block from "@/block";
+ import useCanvasStore from "@/stores/canvasStore";
+-import BlockPosition, { findBlockElement } from "@/utils/blockPosition";
++import BlockPosition, { findBlockElement, freeOffsetStyles, type FreeOffset } from "@/utils/blockPosition";
++import { splitCssValueList } from "@/utils/cssUtils";
+ import { setDragCursor, startDrag } from "@/utils/cursor";
+-import { captureFreePositionGuides, getAlignmentCorrection } from "@/utils/freePositionGuides";
++import { captureFreePositionGuides } from "@/utils/freePositionGuides";
+ import { getElementRotation, toLocalDelta } from "@/utils/rotation";
+ 
+-const DRAG_THRESHOLD = 4;
++const DRAG_THRESHOLD = 6;
++const REPLACED = "img, video, audio, iframe, input, select, textarea, object, embed, canvas";
++
++function addPixels(value: string, movement: number) {
++	const delta = Math.round(movement * 100) / 100;
++	if (!delta) return value;
++	if (/^-?[\d.]+px$/.test(value)) return `${Math.round((parseFloat(value) + delta) * 100) / 100}px`;
++	return `calc(${value} + ${delta}px)`;
++}
++
++function dragPreview(target: HTMLElement | SVGElement, pinned: boolean, scale: number) {
++	const computed = getComputedStyle(target);
++	const inline = !pinned && target instanceof HTMLElement && computed.display === "inline" && !target.matches(REPLACED);
++	const rotation = getElementRotation(pinned ? target : target.parentElement);
++	const transform = computed.transform === "none" ? "" : ` ${computed.transform}`;
++	const translation = computed.translate === "none" ? [] : splitCssValueList(computed.translate);
++	const insets = computed.position === "relative" ? [computed.left, computed.top] : [];
++	const [baseX = "0px", baseY = "0px", baseZ] = inline ? insets : translation;
++	const original = new Map<string, { value: string; priority: string; preview: string }>();
++	const local = (dx: number, dy: number) => toLocalDelta(dx / scale, dy / scale, rotation);
++
++	function offset(dx: number, dy: number): FreeOffset {
++		const { x, y } = local(dx, dy);
++		const left = addPixels(baseX, x);
++		const top = addPixels(baseY, y);
++		if (inline) return { translate: "relative", left, top };
++		return { translate: [left, top, baseZ].filter(Boolean).join(" ") };
++	}
++
++	function render(dx: number, dy: number) {
++		const { x, y } = local(dx, dy);
++		const styles = pinned
++			? { transform: `translate(${x}px, ${y}px)${transform}` }
++			: freeOffsetStyles(offset(dx, dy));
++		for (const [property, value] of Object.entries(styles)) {
++			if (value === undefined) continue;
++			const saved = original.get(property) ?? {
++				value: target.style.getPropertyValue(property),
++				priority: target.style.getPropertyPriority(property),
++				preview: "",
++			};
++			target.style.setProperty(property, value);
++			saved.preview = target.style.getPropertyValue(property);
++			original.set(property, saved);
++		}
++	}
++
++	function reset() {
++		for (const [property, { value, priority, preview }] of original) {
++			if (target.style.getPropertyValue(property) === preview) target.style.setProperty(property, value, priority);
++		}
++	}
++
++	return { offset, render, reset };
++}
+ 
+ export function startFreePositionDrag(
+ 	event: MouseEvent,
+@@ -29,12 +84,10 @@ export function startFreePositionDrag(
+ 	const { clientX, clientY } = event;
+ 	const scale = canvas.canvasProps.scale || 1;
+ 	const uid = element.dataset.blockUid;
++	const pinned = ["absolute", "fixed"].includes(String(block.getStyle("position", breakpoint)));
+ 	let target = element;
+-	let original = target.style.transform;
+-	let transform = getComputedStyle(target).transform;
+-	let rotation = getElementRotation(target);
++	let preview = dragPreview(target, pinned, scale);
+ 	let started = false;
+-	let preview: string | undefined;
+ 	let alignment: ReturnType<typeof captureFreePositionGuides>;
+ 	let lastMove = event;
+ 
+@@ -44,13 +97,13 @@ export function startFreePositionDrag(
+ 		const current = findBlockElement(block, breakpoint, uid);
+ 		if (!current) return null;
+ 		target = current;
+-		original = target.style.transform;
+-		transform = getComputedStyle(target).transform;
+-		rotation = getElementRotation(target);
+-		preview = undefined;
++		preview = dragPreview(target, pinned, scale);
+ 		return target;
+ 	};
+ 
++	const reachedThreshold = (move: MouseEvent) =>
++		Math.max(Math.abs(move.clientX - clientX), Math.abs(move.clientY - clientY)) >= DRAG_THRESHOLD;
++
+ 	const movement = (move: MouseEvent, ignoreSnap = move.altKey) => {
+ 		const dx = move.clientX - clientX;
+ 		const dy = move.clientY - clientY;
+@@ -68,11 +121,7 @@ export function startFreePositionDrag(
+ 		if (match?.x) guides.x = match.x.coordinate;
+ 		if (match?.y) guides.y = match.y.coordinate;
+ 
+-		// Keep the block in its original flow until release.
+-		const { x, y } = toLocalDelta(dx / scale, dy / scale, rotation);
+-		const suffix = transform === "none" ? "" : ` ${transform}`;
+-		current.style.transform = `translate(${x}px, ${y}px)${suffix}`;
+-		preview = current.style.transform;
++		preview.render(dx, dy);
+ 	}
+ 
+ 	function toggleSnap(key: KeyboardEvent) {
+@@ -82,7 +131,7 @@ export function startFreePositionDrag(
+ 	startDrag({
+ 		onMove(move) {
+ 			if (!started) {
+-				if (Math.max(Math.abs(move.clientX - clientX), Math.abs(move.clientY - clientY)) < DRAG_THRESHOLD) return;
++				if (!reachedThreshold(move)) return;
+ 				const current = getTarget();
+ 				if (!current) return;
+ 				alignment = captureFreePositionGuides(current);
+@@ -102,7 +151,7 @@ export function startFreePositionDrag(
+ 			document.removeEventListener("keyup", toggleSnap);
+ 			Object.assign(store.guides, { showX: false, showY: false, frame: null });
+ 			const current = getTarget();
+-			if (current && current.style.transform === preview) current.style.transform = original;
++			preview.reset();
+ 			store.isDragging = false;
+ 			if (!up || !current || canvas !== store.activeCanvas) return;
+ 
+@@ -112,9 +161,12 @@ export function startFreePositionDrag(
+ 			};
+ 			document.addEventListener("click", suppressClick, { capture: true, once: true });
+ 			setTimeout(() => document.removeEventListener("click", suppressClick, true), 0);
++			if (!reachedThreshold(up)) return;
+ 			canvas.setActiveBreakpoint(breakpoint);
+-			const { dx, dy, match } = movement(up);
+-			new BlockPosition(block, current).placeFree(dx, dy, match && ((bounds) => getAlignmentCorrection(bounds, match)));
++			const { dx, dy } = movement(up);
++			const position = new BlockPosition(block, current);
++			if (pinned) position.movePinnedBy(dx, dy, scale);
++			else position.setFreeOffset(preview.offset(dx, dy));
+ 			store.selectBlock(block, null, false);
+ 		},
+ 	});

@@ -1,0 +1,8 @@
+{
+	"v": 1,
+	"name": "mindmaster/testes-ab",
+	"label": "Testes A/B e Rotas",
+	"description": "Teste A/B na mesma URL entre páginas do Builder, com resultado por variante, e visão das páginas por rota.",
+	"version": "0.2.1",
+	"entry": "main.js"
+}

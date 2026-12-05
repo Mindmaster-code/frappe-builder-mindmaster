@@ -1,0 +1,199 @@
+diff --git a/frontend/src/components/BuilderCanvas.vue b/frontend/src/components/BuilderCanvas.vue
+index dded5a8..de0124c 100644
+--- a/frontend/src/components/BuilderCanvas.vue
++++ b/frontend/src/components/BuilderCanvas.vue
+@@ -16,7 +16,7 @@
+ 		<div
+ 			ref="pageScroller"
+ 			:class="{
+-				'absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto pb-16 pt-20':
++				'absolute inset-0 flex flex-col overflow-auto pb-16 pt-20':
+ 					!canvasProps.freeNavigation,
+ 			}">
+ 			<div
+@@ -24,7 +24,7 @@
+ 				:class="{
+ 					'scheme-dark': builderStore.canvasDarkMode,
+ 					'fixed': canvasProps.freeNavigation,
+-					'relative w-max': !canvasProps.freeNavigation,
++					'relative mx-auto w-max': !canvasProps.freeNavigation,
+ 				}"
+ 				ref="canvas"
+ 				:style="{
+@@ -36,35 +36,39 @@
+ 					'--canvas-scale': canvasProps.scale,
+ 					colorScheme: builderStore.canvasDarkMode ? 'dark' : 'light',
+ 				}">
+-				<div class="absolute right-0 top-[-60px] flex rounded-5 bg-surface-base px-3">
+-					<Tooltip :text="__('Toggle Canvas Dark Mode (⌘⇧D)')" :hoverDelay="600">
++				<Teleport v-if="breakpointToolbar" :to="breakpointToolbar" :disabled="canvasProps.freeNavigation">
++					<div
++						class="pointer-events-auto flex rounded-5 bg-surface-base px-3"
++						:class="{ 'absolute right-0 top-[-60px]': canvasProps.freeNavigation }">
++						<Tooltip :text="__('Toggle Canvas Dark Mode (⌘⇧D)')" :hoverDelay="600">
++							<div
++								v-show="!canvasProps.scaling && !canvasProps.panning"
++								class="w-auto cursor-pointer p-2"
++								@click.stop="builderStore.canvasDarkMode = !builderStore.canvasDarkMode">
++								<span
++									:class="[builderStore.canvasDarkMode ? 'lucide-sun' : 'lucide-moon', 'h-8 w-6 text-ink-gray-8']"
++									aria-hidden="true" />
++							</div>
++						</Tooltip>
++						<div
++							v-show="!canvasProps.scaling && !canvasProps.panning"
++							class="m-2 my-3 w-px bg-[var(--outline-gray-2)]"></div>
+ 						<div
+ 							v-show="!canvasProps.scaling && !canvasProps.panning"
+ 							class="w-auto cursor-pointer p-2"
+-							@click.stop="builderStore.canvasDarkMode = !builderStore.canvasDarkMode">
++							v-for="breakpoint in canvasProps.breakpoints"
++							:key="breakpoint.device"
++							@click.stop="(ev) => selectBreakpoint(ev, breakpoint)">
+ 							<span
+-								:class="[builderStore.canvasDarkMode ? 'lucide-sun' : 'lucide-moon', 'h-8 w-6 text-ink-gray-8']"
++								:class="[
++									breakpoint.icon,
++									'h-8 w-6',
++									{ 'text-ink-gray-8': breakpoint.visible, 'text-ink-gray-3': !breakpoint.visible },
++								]"
+ 								aria-hidden="true" />
+ 						</div>
+-					</Tooltip>
+-					<div
+-						v-show="!canvasProps.scaling && !canvasProps.panning"
+-						class="m-2 my-3 w-px bg-[var(--outline-gray-2)]"></div>
+-					<div
+-						v-show="!canvasProps.scaling && !canvasProps.panning"
+-						class="w-auto cursor-pointer p-2"
+-						v-for="breakpoint in canvasProps.breakpoints"
+-						:key="breakpoint.device"
+-						@click.stop="(ev) => selectBreakpoint(ev, breakpoint)">
+-						<span
+-							:class="[
+-								breakpoint.icon,
+-								'h-8 w-6',
+-								{ 'text-ink-gray-8': breakpoint.visible, 'text-ink-gray-3': !breakpoint.visible },
+-							]"
+-							aria-hidden="true" />
+ 					</div>
+-				</div>
++				</Teleport>
+ 				<div
+ 					class="canvas relative flex h-full bg-surface-base shadow-xl contain-layout"
+ 					:data-breakpoint="breakpoint.device"
+@@ -98,12 +102,14 @@
+ 				</div>
+ 			</div>
+ 		</div>
++		<div ref="breakpointToolbar" class="pointer-events-none absolute right-9 top-7 z-20" />
+ 		<!-- isolate keeps editor z-indexes from lifting handles above the side panels -->
+ 		<div
+ 			class="overlay absolute isolate"
+ 			:class="{ 'pointer-events-none': isOverDropZone }"
+ 			id="overlay"
+-			ref="overlay" />
++			ref="overlay"
++			@wheel="scrollFromOverlay" />
+ 		<div v-show="marquee.visible" class="pointer-events-none fixed z-[200]" :style="marqueeStyle" />
+ 		<DropIndicator />
+ 		<div
+@@ -207,8 +213,9 @@ const variables = computed(() => {
+ 
+ const resizingBlock = ref(false);
+ const canvasContainer = ref(null) as Ref<HTMLElement | null>;
+-const canvas = ref(null);
++const canvas = ref<HTMLElement | null>(null);
+ const pageScroller = ref<HTMLElement | null>(null);
++const breakpointToolbar = ref<HTMLElement | null>(null);
+ const showBlocks = ref(false);
+ const overlay = ref(null);
+ const blockStyles = reactive(new Map<string, string>());
+@@ -297,9 +304,37 @@ const {
+ 	isDirty,
+ } = useCanvasUtils(canvasProps, canvasContainer, canvas, block, selectedBlockIds, selectBlock, history);
+ 
+-function fitCanvas() {
+-	pageScroller.value?.scrollTo({ top: 0 });
+-	return setScaleAndTranslate();
++async function fitCanvas() {
++	pageScroller.value?.scrollTo({ top: 0, left: 0 });
++	await setScaleAndTranslate();
++	if (!canvasProps.freeNavigation) revealActiveBreakpoint();
++}
++
++function revealActiveBreakpoint() {
++	const scroller = pageScroller.value;
++	const frame = canvas.value?.querySelector<HTMLElement>(`.canvas[data-breakpoint="${activeBreakpoint.value}"]`);
++	if (!scroller || !frame) return;
++	const frameBounds = frame.getBoundingClientRect();
++	const left = scroller.getBoundingClientRect().left;
++	const start = frameBounds.left - left;
++	const end = frameBounds.right - left - scroller.clientWidth;
++	scroller.scrollBy({ left: start < 0 ? start : Math.max(0, end) });
++}
++
++function scrollFromOverlay(event: WheelEvent) {
++	const scroller = pageScroller.value;
++	if (!scroller || canvasProps.freeNavigation || event.ctrlKey || event.metaKey) return;
++
++	// The fixed selection overlay sits outside the native scrolling area.
++	event.preventDefault();
++	const mode = event.deltaMode;
++	const shiftScroll = event.shiftKey && event.deltaX === 0;
++	const line = mode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
++	const page = mode === WheelEvent.DOM_DELTA_PAGE;
++	scroller.scrollBy({
++		left: (shiftScroll ? event.deltaY : event.deltaX) * (page ? scroller.clientWidth : line),
++		top: shiftScroll ? 0 : event.deltaY * (page ? scroller.clientHeight : line),
++	});
+ }
+ 
+ function toggleFreeNavigation() {
+@@ -430,11 +465,10 @@ watch(
+ 
+ watch(
+ 	() => canvasProps.breakpoints.map((b) => b.visible),
+-	() => {
+-		if (canvasProps.settingCanvas) {
+-			return;
+-		}
+-		setScaleAndTranslate();
++	async () => {
++		if (canvasProps.settingCanvas) return;
++		await setScaleAndTranslate();
++		if (!canvasProps.freeNavigation) revealActiveBreakpoint();
+ 	},
+ );
+ 
+diff --git a/frontend/src/utils/useCanvasUtils.ts b/frontend/src/utils/useCanvasUtils.ts
+index 8c257d2..ccfc203 100644
+--- a/frontend/src/utils/useCanvasUtils.ts
++++ b/frontend/src/utils/useCanvasUtils.ts
+@@ -54,7 +54,12 @@ export function useCanvasUtils(
+ 			return;
+ 		}
+ 		if (!canvasProps.freeNavigation) {
+-			selectedBlock.scrollIntoView({ block: "nearest", inline: "nearest" });
++			const activeBreakpoint = canvasStore.activeCanvas?.activeBreakpoint;
++			const blockId = CSS.escape(blockToFocus.blockId);
++			const blockElement = canvas.value.querySelector(
++				`.__builder_component__[data-breakpoint="${activeBreakpoint}"][data-block-id="${blockId}"]`,
++			);
++			blockElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+ 			return;
+ 		}
+ 		const blockRect = reactive(useElementBounding(selectedBlock));
+@@ -194,9 +199,10 @@ export function useCanvasUtils(
+ 
+ 		await nextTick();
+ 		if (!canvasProps.freeNavigation) {
+-			const width = canvas.value?.offsetWidth;
++			// Keep each viewport legible when the responsive previews are side by side.
++			const width = Math.max(...canvasProps.breakpoints.filter((bp) => bp.visible).map((bp) => bp.width));
+ 			const available = (canvasContainer.value?.clientWidth || 0) - 72;
+-			if (width && available > 0) {
++			if (width > 0 && available > 0) {
+ 				canvasProps.scale = Math.min(1, available / width);
+ 				canvasProps.translateX = 0;
+ 				canvasProps.translateY = 0;

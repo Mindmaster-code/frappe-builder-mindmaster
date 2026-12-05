@@ -1,0 +1,30 @@
+diff --git a/frappe/website/utils.py b/frappe/website/utils.py
+index 9467c4eb05..e70b8cc732 100644
+--- a/frappe/website/utils.py
++++ b/frappe/website/utils.py
+@@ -53,11 +53,24 @@ def can_cache(no_cache=False):
+ 		return False
+ 	if getattr(frappe.local, "no_cache", False):
+ 		return False
+-	if frappe.request and frappe.request.query_string:
++	if frappe.request and frappe.request.query_string and not _only_tracking_params():
+ 		return False
+ 	return not no_cache
+ 
+ 
++# MindMaster (Téo, 12/nov/2026): UTM e click-id não mudam o HTML; sem isto, link com UTM
++# desliga o page cache e derrubou o Builder na BF26. Backup: utils.py.bak-20261112-teo-utm-cache
++_TRACKING_PARAMS = {"fbclid", "gclid", "gbraid", "wbraid", "msclkid", "ttclid", "_gl", "mc_cid", "mc_eid", "srsltid", "igshid"}
++
++
++def _only_tracking_params():
++	try:
++		keys = list(frappe.request.args.keys())
++	except Exception:
++		return False
++	return bool(keys) and all(k.startswith("utm_") or k in _TRACKING_PARAMS for k in keys)
++
++
+ def get_comment_list(doctype, name):
+ 	comments = frappe.get_all(
+ 		"Comment",

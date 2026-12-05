@@ -1,0 +1,104 @@
+diff --git a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+index 798038e..9b610ff 100644
+--- a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
++++ b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+@@ -58,6 +58,7 @@ const imageOptionsSectionProperties = [
+ 		getProps: () => {
+ 			return {
+ 				component: ImageUploadInput,
++				key: blockController.getSelectedBlocks().map((block) => block.blockId).join(":"),
+ 				propertyKey: "src",
+ 				label: __("Image URL"),
+ 				allowDynamicValue: true,
+diff --git a/frontend/src/components/ImageUploadInput.vue b/frontend/src/components/ImageUploadInput.vue
+index fdd158f..3e37a67 100644
+--- a/frontend/src/components/ImageUploadInput.vue
++++ b/frontend/src/components/ImageUploadInput.vue
+@@ -1,12 +1,12 @@
+ <template>
+ 	<FileUploader
+-		ref="fileUploaderRef"
++		:validateFile="validateImage"
+ 		@success="(file: FileDoc) => setImageURL(file.file_url)"
+ 		fileTypes="image/*"
+ 		:private="false"
+ 		folder="Home/Builder Uploads"
+ 		uploadEndpoint="/api/method/builder.api.upload_builder_asset">
+-		<template #default="{ openFileSelector }">
++		<template #default="{ openFileSelector, uploading, error }">
+ 			<Popover
+ 				side="left"
+ 				align="center"
+@@ -92,7 +92,7 @@
+ 									'!grid': !currentImageURL,
+ 									'group-hover:grid': currentImageURL,
+ 								}">
+-								<Button variant="subtle" @click="openFileSelector">{{ __("Upload") }}</Button>
++								<Button variant="subtle" :disabled="!!editorDemo || uploading" @click="openFileSelector">{{ __("Upload") }}</Button>
+ 							</div>
+ 						</div>
+ 						<div v-if="objectPosition !== undefined" class="mt-3 flex items-center gap-1.5">
+@@ -101,6 +101,7 @@
+ 								variant="outline"
+ 								iconLeft="lucide-upload"
+ 								:label="currentImageURL ? __('Replace') : __('Upload')"
++								:disabled="!!editorDemo || uploading"
+ 								@click="openFileSelector" />
+ 							<Button
+ 								variant="outline"
+@@ -125,6 +126,18 @@
+ 					</div>
+ 				</template>
+ 			</Popover>
++			<Button
++				v-if="labelPosition === 'left' && objectPosition !== undefined"
++				ref="uploadButton"
++				class="mt-2 w-full"
++				variant="outline"
++				iconLeft="lucide-upload"
++				:label="currentImageURL ? __('Trocar imagem') : __('Enviar imagem')"
++				:loading="uploading"
++				:disabled="!!editorDemo"
++				:title="editorDemo ? __('O envio está disponível no editor com login.') : undefined"
++				@click="openFileSelector" />
++			<p v-if="error" class="mt-1 text-p-xs text-ink-red-3" role="alert">{{ error }}</p>
+ 		</template>
+ 	</FileUploader>
+ </template>
+@@ -135,8 +148,9 @@ import ImageUploader from "@/components/Controls/ImageUploader.vue";
+ import InlineInput from "@/components/Controls/InlineInput.vue";
+ import InputLabel from "@/components/Controls/InputLabel.vue";
+ import useBuilderStore from "@/stores/builderStore";
++import { editorDemo } from "@/utils/editorDemo";
+ import { useAnchoredPopover } from "@/utils/useAnchoredPopover";
+-import { FileUploader, Popover, TabButtons, type TabButtonValue } from "frappe-ui";
++import { Button, FileUploader, Popover, TabButtons, type TabButtonValue } from "frappe-ui";
+ import { computed, ref, watch } from "vue";
+ 
+ const props = withDefaults(
+@@ -164,18 +178,22 @@ const props = withDefaults(
+ 
+ const builderStore = useBuilderStore();
+ const { isOpen, toggle, onAnchorClick, onUpdateOpen } = useAnchoredPopover();
+-const fileUploaderRef = ref<{ inputRef: () => HTMLInputElement } | null>(null);
++const uploadButton = ref<InstanceType<typeof Button> | null>(null);
+ 
+ watch(
+ 	() => builderStore.openImageUpload,
+ 	(val) => {
+-		if (val && props.labelPosition === "left") {
++		if (val && uploadButton.value) {
+ 			builderStore.openImageUpload = false;
+-			fileUploaderRef.value?.inputRef()?.click();
++			uploadButton.value.$el.click();
+ 		}
+ 	},
++	{ flush: "post" },
+ );
+ 
++const validateImage = (file: File) =>
++	file.type.startsWith("image/") ? null : __("Escolha um arquivo de imagem.");
++
+ const currentImageURL = computed(() => props.modelValue || "");
+ 
+ const fitOptions = [

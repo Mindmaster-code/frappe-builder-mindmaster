@@ -1,0 +1,177 @@
+{
+ "actions": [],
+ "autoname": "AB-.####",
+ "creation": "2026-12-04 17:40:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "titulo",
+  "status",
+  "pagina_entrada",
+  "rota_entrada",
+  "column_break_cfg",
+  "conversao",
+  "seletor_cta",
+  "pagina_obrigado",
+  "produto_eduzz",
+  "servir_vencedora",
+  "section_variantes",
+  "variantes",
+  "section_andamento",
+  "iniciado_em",
+  "encerrado_em",
+  "column_break_and",
+  "vencedora",
+  "observacoes"
+ ],
+ "fields": [
+  {
+   "fieldname": "titulo",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Título",
+   "reqd": 1
+  },
+  {
+   "default": "Rascunho",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Rascunho\nRodando\nPausado\nEncerrado",
+   "read_only": 1
+  },
+  {
+   "description": "A URL desta página recebe o tráfego e passa a dividi-lo entre as variantes.",
+   "fieldname": "pagina_entrada",
+   "fieldtype": "Link",
+   "label": "Página original (A)",
+   "options": "Builder Page",
+   "reqd": 1
+  },
+  {
+   "fieldname": "rota_entrada",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "URL do teste",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_cfg",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "checkout",
+   "fieldname": "conversao",
+   "fieldtype": "Select",
+   "label": "O que conta como conversão",
+   "options": "checkout\nformulario\ncta\nvenda"
+  },
+  {
+   "default": "[data-mm-ab-cta]",
+   "depends_on": "eval:doc.conversao=='cta'",
+   "fieldname": "seletor_cta",
+   "fieldtype": "Data",
+   "label": "Seletor CSS do botão"
+  },
+  {
+   "description": "Página do Builder para onde o checkout manda depois da compra. Quem está no teste e chega nela conta como venda, na variante que viu. Vale para qualquer produto e gateway.",
+   "fieldname": "pagina_obrigado",
+   "fieldtype": "Link",
+   "label": "Página de obrigado (conta a venda)",
+   "options": "Builder Page"
+  },
+  {
+   "description": "Opcional, só Eduzz: código do produto. Confere as vendas pelo token do clique no checkout e desfaz as reembolsadas.",
+   "fieldname": "produto_eduzz",
+   "fieldtype": "Data",
+   "label": "Produto na Eduzz"
+  },
+  {
+   "default": "1",
+   "fieldname": "servir_vencedora",
+   "fieldtype": "Check",
+   "label": "Ao encerrar, servir só a vencedora nesta URL"
+  },
+  {
+   "fieldname": "section_variantes",
+   "fieldtype": "Section Break",
+   "label": "Variantes"
+  },
+  {
+   "description": "A primeira linha é a página original (A). Pesos iguais dividem o tráfego por igual.",
+   "fieldname": "variantes",
+   "fieldtype": "Table",
+   "label": "Variantes",
+   "options": "MM Teste AB Variante"
+  },
+  {
+   "fieldname": "section_andamento",
+   "fieldtype": "Section Break",
+   "label": "Andamento"
+  },
+  {
+   "fieldname": "iniciado_em",
+   "fieldtype": "Datetime",
+   "label": "Iniciado em",
+   "read_only": 1
+  },
+  {
+   "fieldname": "encerrado_em",
+   "fieldtype": "Datetime",
+   "label": "Encerrado em",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_and",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "vencedora",
+   "fieldtype": "Data",
+   "label": "Vencedora",
+   "read_only": 1
+  },
+  {
+   "fieldname": "observacoes",
+   "fieldtype": "Small Text",
+   "label": "Observações"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-04 19:05:00.000000",
+ "modified_by": "Administrator",
+ "module": "MM Builder",
+ "name": "MM Teste AB",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Website Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "titulo",
+ "track_changes": 1
+}

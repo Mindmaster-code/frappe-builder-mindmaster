@@ -1,0 +1,335 @@
+diff --git a/frontend/src/components/BuilderCanvas.vue b/frontend/src/components/BuilderCanvas.vue
+index 66f27d4..dded5a8 100644
+--- a/frontend/src/components/BuilderCanvas.vue
++++ b/frontend/src/components/BuilderCanvas.vue
+@@ -14,76 +14,88 @@
+ 		</Transition>
+ 		<BlockSnapGuides></BlockSnapGuides>
+ 		<div
+-			class="fixed flex gap-40"
++			ref="pageScroller"
+ 			:class="{
+-				'scheme-dark': builderStore.canvasDarkMode,
+-			}"
+-			ref="canvas"
+-			:style="{
+-				transformOrigin: 'top center',
+-				transform: `scale(${canvasProps.scale}) translate(${canvasProps.translateX}px, ${canvasProps.translateY}px)`,
+-				'--canvas-scale': canvasProps.scale,
+-				colorScheme: builderStore.canvasDarkMode ? 'dark' : 'light',
++				'absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto pb-16 pt-20':
++					!canvasProps.freeNavigation,
+ 			}">
+-			<div class="absolute right-0 top-[-60px] flex rounded-5 bg-surface-base px-3">
+-				<Tooltip :text="__('Toggle Canvas Dark Mode (⌘⇧D)')" :hoverDelay="600">
++			<div
++				class="flex shrink-0 gap-40"
++				:class="{
++					'scheme-dark': builderStore.canvasDarkMode,
++					'fixed': canvasProps.freeNavigation,
++					'relative w-max': !canvasProps.freeNavigation,
++				}"
++				ref="canvas"
++				:style="{
++					transformOrigin: 'top center',
++					transform: canvasProps.freeNavigation
++						? `scale(${canvasProps.scale}) translate(${canvasProps.translateX}px, ${canvasProps.translateY}px)`
++						: undefined,
++					zoom: canvasProps.freeNavigation ? undefined : canvasProps.scale,
++					'--canvas-scale': canvasProps.scale,
++					colorScheme: builderStore.canvasDarkMode ? 'dark' : 'light',
++				}">
++				<div class="absolute right-0 top-[-60px] flex rounded-5 bg-surface-base px-3">
++					<Tooltip :text="__('Toggle Canvas Dark Mode (⌘⇧D)')" :hoverDelay="600">
++						<div
++							v-show="!canvasProps.scaling && !canvasProps.panning"
++							class="w-auto cursor-pointer p-2"
++							@click.stop="builderStore.canvasDarkMode = !builderStore.canvasDarkMode">
++							<span
++								:class="[builderStore.canvasDarkMode ? 'lucide-sun' : 'lucide-moon', 'h-8 w-6 text-ink-gray-8']"
++								aria-hidden="true" />
++						</div>
++					</Tooltip>
++					<div
++						v-show="!canvasProps.scaling && !canvasProps.panning"
++						class="m-2 my-3 w-px bg-[var(--outline-gray-2)]"></div>
+ 					<div
+ 						v-show="!canvasProps.scaling && !canvasProps.panning"
+ 						class="w-auto cursor-pointer p-2"
+-						@click.stop="builderStore.canvasDarkMode = !builderStore.canvasDarkMode">
++						v-for="breakpoint in canvasProps.breakpoints"
++						:key="breakpoint.device"
++						@click.stop="(ev) => selectBreakpoint(ev, breakpoint)">
+ 						<span
+-							:class="[builderStore.canvasDarkMode ? 'lucide-sun' : 'lucide-moon', 'h-8 w-6 text-ink-gray-8']"
++							:class="[
++								breakpoint.icon,
++								'h-8 w-6',
++								{ 'text-ink-gray-8': breakpoint.visible, 'text-ink-gray-3': !breakpoint.visible },
++							]"
+ 							aria-hidden="true" />
+ 					</div>
+-				</Tooltip>
+-				<div
+-					v-show="!canvasProps.scaling && !canvasProps.panning"
+-					class="m-2 my-3 w-px bg-[var(--outline-gray-2)]"></div>
+-				<div
+-					v-show="!canvasProps.scaling && !canvasProps.panning"
+-					class="w-auto cursor-pointer p-2"
+-					v-for="breakpoint in canvasProps.breakpoints"
+-					:key="breakpoint.device"
+-					@click.stop="(ev) => selectBreakpoint(ev, breakpoint)">
+-					<span
+-						:class="[
+-							breakpoint.icon,
+-							'h-8 w-6',
+-							{ 'text-ink-gray-8': breakpoint.visible, 'text-ink-gray-3': !breakpoint.visible },
+-						]"
+-						aria-hidden="true" />
+ 				</div>
+-			</div>
+-			<div
+-				class="canvas relative flex h-full bg-surface-base shadow-xl contain-layout"
+-				:data-breakpoint="breakpoint.device"
+-				:style="{
+-					...canvasStyles,
+-					background: canvasProps.background,
+-					width: `${breakpoint.width}px`,
+-				}"
+-				v-for="breakpoint in renderedBreakpoints"
+-				v-show="breakpoint.visible"
+-				:key="breakpoint.device">
+ 				<div
+-					class="absolute left-0 cursor-pointer select-none text-3xl text-ink-gray-7"
++					class="canvas relative flex h-full bg-surface-base shadow-xl contain-layout"
++					:data-breakpoint="breakpoint.device"
+ 					:style="{
+-						fontSize: `calc(${12}px * 1/${canvasProps.scale})`,
+-						top: `calc(${-20}px * 1/${canvasProps.scale})`,
++						...canvasStyles,
++						background: canvasProps.background,
++						width: `${breakpoint.width}px`,
+ 					}"
+-					v-show="!canvasProps.scaling && !canvasProps.panning"
+-					@click="activeBreakpoint = breakpoint.device">
+-					{{ breakpoint.displayName }}
++					v-for="breakpoint in renderedBreakpoints"
++					v-show="breakpoint.visible"
++					:key="breakpoint.device">
++					<div
++						class="absolute left-0 cursor-pointer select-none text-3xl text-ink-gray-7"
++						:style="{
++							fontSize: `calc(${12}px * 1/${canvasProps.scale})`,
++							top: `calc(${-20}px * 1/${canvasProps.scale})`,
++						}"
++						v-show="!canvasProps.scaling && !canvasProps.panning"
++						@click="activeBreakpoint = breakpoint.device">
++						{{ breakpoint.displayName }}
++					</div>
++					<BuilderBlock
++						class="h-full min-h-[inherit]"
++						:block="block"
++						:style="variables"
++						:key="block.blockId"
++						:readonly="builderStore.readOnlyMode"
++						v-if="showBlocks"
++						:breakpoint="breakpoint.device"
++						:data="pageStore.pageData" />
+ 				</div>
+-				<BuilderBlock
+-					class="h-full min-h-[inherit]"
+-					:block="block"
+-					:style="variables"
+-					:key="block.blockId"
+-					:readonly="builderStore.readOnlyMode"
+-					v-if="showBlocks"
+-					:breakpoint="breakpoint.device"
+-					:data="pageStore.pageData" />
+ 			</div>
+ 		</div>
+ 		<!-- isolate keeps editor z-indexes from lifting handles above the side panels -->
+@@ -98,9 +110,18 @@
+ 			class="text-sm-semibold fixed bottom-12 left-[50%] flex translate-x-[-50%] cursor-default items-center justify-center gap-2 rounded-6 bg-surface-base px-3 py-2 text-center text-ink-gray-7 shadow-md"
+ 			v-show="!canvasProps.panning && !canvasStore.isDragging">
+ 			{{ Math.round(canvasProps.scale * 100) + "%" }}
+-			<div class="ml-2 cursor-pointer" @click="setScaleAndTranslate">
++			<Button
++				variant="ghost"
++				size="sm"
++				:aria-pressed="canvasProps.freeNavigation"
++				:data-state="canvasProps.freeNavigation ? 'active' : undefined"
++				@click.stop="toggleFreeNavigation">
++				<span class="lucide-move h-4 w-4" aria-hidden="true" />
++				Navegação livre
++			</Button>
++			<Button variant="ghost" size="sm" aria-label="Ajustar à largura do editor" @click.stop="fitCanvas">
+ 				<FitScreenIcon />
+-			</div>
++			</Button>
+ 		</div>
+ 		<div class="absolute top-0 order-1 w-full">
+ 			<slot name="header"></slot>
+@@ -144,7 +165,8 @@ import { useCanvasDropZone } from "@/utils/useCanvasDropZone";
+ import { useCanvasEvents } from "@/utils/useCanvasEvents";
+ import { useCanvasMarqueeSelection } from "@/utils/useCanvasMarqueeSelection";
+ import { useCanvasUtils } from "@/utils/useCanvasUtils";
+-import { Tooltip } from "frappe-ui";
++import { useResizeObserver } from "@vueuse/core";
++import { Button, Tooltip } from "frappe-ui";
+ import {
+ 	Ref,
+ 	computed,
+@@ -186,6 +208,7 @@ const variables = computed(() => {
+ const resizingBlock = ref(false);
+ const canvasContainer = ref(null) as Ref<HTMLElement | null>;
+ const canvas = ref(null);
++const pageScroller = ref<HTMLElement | null>(null);
+ const showBlocks = ref(false);
+ const overlay = ref(null);
+ const blockStyles = reactive(new Map<string, string>());
+@@ -221,6 +244,7 @@ const {
+ } = useBlockSelection(block);
+ 
+ const canvasProps = reactive({
++	freeNavigation: false,
+ 	overlayElement: null,
+ 	background: "#fff",
+ 	scale: 1,
+@@ -273,6 +297,22 @@ const {
+ 	isDirty,
+ } = useCanvasUtils(canvasProps, canvasContainer, canvas, block, selectedBlockIds, selectBlock, history);
+ 
++function fitCanvas() {
++	pageScroller.value?.scrollTo({ top: 0 });
++	return setScaleAndTranslate();
++}
++
++function toggleFreeNavigation() {
++	canvasProps.freeNavigation = !canvasProps.freeNavigation;
++	canvasProps.panning = false;
++	canvasProps.scaling = false;
++	void fitCanvas();
++}
++
++useResizeObserver(canvasContainer, () => {
++	if (!canvasProps.freeNavigation && canvasContainer.value?.clientWidth) void setScaleAndTranslate();
++});
++
+ const { followBuildEdge, followBlock } = useBuildFollow(canvasProps, canvasContainer, canvas);
+ 
+ const { marquee, marqueeStyle, suppressNextClick, handleMarqueeStart, cleanupMarqueeListeners } =
+diff --git a/frontend/src/types/Builder/BuilderCanvas.ts b/frontend/src/types/Builder/BuilderCanvas.ts
+index e70a25c..cd9dd5e 100644
+--- a/frontend/src/types/Builder/BuilderCanvas.ts
++++ b/frontend/src/types/Builder/BuilderCanvas.ts
+@@ -11,6 +11,7 @@ export interface BreakpointConfig {
+ }
+ 
+ export interface CanvasProps {
++	freeNavigation: boolean;
+ 	overlayElement: HTMLElement | null;
+ 	background: string;
+ 	scale: number;
+diff --git a/frontend/src/utils/panAndZoom.ts b/frontend/src/utils/panAndZoom.ts
+index 1edf731..00e54ff 100644
+--- a/frontend/src/utils/panAndZoom.ts
++++ b/frontend/src/utils/panAndZoom.ts
+@@ -121,8 +121,14 @@ function setPanAndZoom(
+ 	panAndZoomAreaElement.addEventListener(
+ 		"wheel",
+ 		(e) => {
++			if (!props.freeNavigation) {
++				if (e.ctrlKey || e.metaKey) e.preventDefault();
++				return;
++			}
+ 			e.preventDefault();
+-			requestAnimationFrame(() => updatePanAndZoom(e));
++			requestAnimationFrame(() => {
++				if (props.freeNavigation) updatePanAndZoom(e);
++			});
+ 		},
+ 		{ passive: false },
+ 	);
+diff --git a/frontend/src/utils/useCanvasEvents.ts b/frontend/src/utils/useCanvasEvents.ts
+index 97f85ff..23ab992 100644
+--- a/frontend/src/utils/useCanvasEvents.ts
++++ b/frontend/src/utils/useCanvasEvents.ts
+@@ -131,7 +131,7 @@ export function useCanvasEvents(
+ 	});
+ 
+ 	useEventListener(container, "mousedown", (ev: MouseEvent) => {
+-		if (builderStore.mode === "move") {
++		if (builderStore.mode === "move" && canvasProps.freeNavigation) {
+ 			container.value.style.cursor = "grabbing";
+ 			const initialX = ev.clientX;
+ 			const initialY = ev.clientY;
+diff --git a/frontend/src/utils/useCanvasUtils.ts b/frontend/src/utils/useCanvasUtils.ts
+index 8cdf0a3..8c257d2 100644
+--- a/frontend/src/utils/useCanvasUtils.ts
++++ b/frontend/src/utils/useCanvasUtils.ts
+@@ -53,6 +53,10 @@ export function useCanvasUtils(
+ 		if (!selectedBlock) {
+ 			return;
+ 		}
++		if (!canvasProps.freeNavigation) {
++			selectedBlock.scrollIntoView({ block: "nearest", inline: "nearest" });
++			return;
++		}
+ 		const blockRect = reactive(useElementBounding(selectedBlock));
+ 		// check if block is in view
+ 		if (
+@@ -113,6 +117,7 @@ export function useCanvasUtils(
+ 	}
+ 
+ 	const resetZoom = () => {
++		if (!canvasProps.freeNavigation) return;
+ 		canvasProps.scale = 1;
+ 		canvasProps.translateX = 0;
+ 		canvasProps.translateY = 0;
+@@ -123,6 +128,7 @@ export function useCanvasUtils(
+ 	};
+ 
+ 	const moveCanvas = (direction: "up" | "down" | "right" | "left") => {
++		if (!canvasProps.freeNavigation) return;
+ 		if (direction === "up") {
+ 			canvasProps.translateY -= 20;
+ 		} else if (direction === "down") {
+@@ -135,10 +141,12 @@ export function useCanvasUtils(
+ 	};
+ 
+ 	const zoomIn = () => {
++		if (!canvasProps.freeNavigation) return;
+ 		canvasProps.scale = Math.min(canvasProps.scale + 0.1, 10);
+ 	};
+ 
+ 	const zoomOut = () => {
++		if (!canvasProps.freeNavigation) return;
+ 		canvasProps.scale = Math.max(canvasProps.scale - 0.1, 0.1);
+ 	};
+ 
+@@ -185,6 +193,17 @@ export function useCanvasUtils(
+ 		const paddingY = 300;
+ 
+ 		await nextTick();
++		if (!canvasProps.freeNavigation) {
++			const width = canvas.value?.offsetWidth;
++			const available = (canvasContainer.value?.clientWidth || 0) - 72;
++			if (width && available > 0) {
++				canvasProps.scale = Math.min(1, available / width);
++				canvasProps.translateX = 0;
++				canvasProps.translateY = 0;
++			}
++			canvasProps.settingCanvas = false;
++			return;
++		}
+ 		canvasBound.update();
+ 		const containerWidth = containerBound.width;
+ 		const canvasWidth = canvasBound.width / canvasProps.scale;
+@@ -205,6 +224,7 @@ export function useCanvasUtils(
+ 
+ 	// a kept viewport can point past the end of a shorter page, so bring it back to the top at the same zoom
+ 	const keepCanvasInView = async () => {
++		if (!canvasProps.freeNavigation) return setScaleAndTranslate();
+ 		await nextTick();
+ 		canvasBound.update();
+ 		const offScreenY = canvasBound.bottom < containerBound.top || canvasBound.top > containerBound.bottom;

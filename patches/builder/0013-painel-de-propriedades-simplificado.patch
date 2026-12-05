@@ -1,0 +1,1205 @@
+diff --git a/frontend/src/components/BackgroundHandler.vue b/frontend/src/components/BackgroundHandler.vue
+index 5af3d16..779ca4e 100644
+--- a/frontend/src/components/BackgroundHandler.vue
++++ b/frontend/src/components/BackgroundHandler.vue
+@@ -8,10 +8,12 @@
+ 				<StylePropertyControl
+ 					propertyKey="background"
+ 					:component="Autocomplete"
+-					:label="__('Background')"
++					:label="compact ? __('Cor ou imagem') : __('Background')"
++					:compact="compact"
+ 					:enableStates="true"
+ 					:allowDynamicValue="true"
+ 					:placeholder="__('Set Background')"
++					:getPlaceholder="compact ? () => __('Escolher fundo') : undefined"
+ 					:getOptions="getColorOptions"
+ 					:selectOnFocus="true"
+ 					:getModelValue="() => getValue(null)"
+@@ -23,7 +25,7 @@
+ 						<button
+ 							type="button"
+ 							class="size-4 cursor-pointer rounded-4 shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-4"
+-							:aria-label="__('Open background picker')"
++							:aria-label="compact ? __('Escolher fundo') : __('Open background picker')"
+ 							@mousedown.prevent
+ 							@click="toggleForState(variant)"
+ 							:class="{ 'bg-surface-gray-4': !getHasBackground(variant) }"
+@@ -37,9 +39,9 @@
+ 				class="background-popover-body w-52 rounded-6 border border-outline-gray-2 bg-surface-base p-3 shadow-xl">
+ 				<TabButtons
+ 					:options="[
+-						{ label: '', value: 'color', icon: 'lucide-droplet' },
+-						{ label: '', value: 'image', icon: 'lucide-image' },
+-						{ label: '', value: 'gradient', icon: 'lucide-aperture' },
++						{ label: __('Cor do fundo'), value: 'color', icon: 'lucide-droplet' },
++						{ label: __('Imagem de fundo'), value: 'image', icon: 'lucide-image' },
++						{ label: __('Gradiente'), value: 'gradient', icon: 'lucide-aperture' },
+ 					]"
+ 					v-model="activeTab"
+ 					fluid
+@@ -62,8 +64,9 @@
+ 					:private="false"
+ 					folder="Home/Builder Uploads"
+ 					:optimize="true"
++					fileTypes="image/*"
+ 					uploadEndpoint="/api/method/builder.api.upload_builder_asset">
+-					<template v-slot="{ openFileSelector }">
++					<template v-slot="{ openFileSelector, uploading }">
+ 						<div class="space-y-3">
+ 							<TabButtons
+ 								fluid
+@@ -145,12 +148,15 @@ import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue
+ import useBuilderStore from "@/stores/builderStore";
+ import blockController from "@/utils/blockController";
+ import { getColorVariableOptions } from "@/utils/colorOptions";
++import { editorDemo } from "@/utils/editorDemo";
+ import { cssUrl } from "@/utils/helpers";
+ import { useBuilderToken } from "@/utils/useBuilderToken";
+ import { useAnchoredPopover } from "@/utils/useAnchoredPopover";
+ import { FileUploader, Popover, Switch, TabButtons, type TabButtonValue } from "frappe-ui";
+ import { computed, ref, watch } from "vue";
+ 
++defineProps<{ compact?: boolean }>();
++
+ const builderStore = useBuilderStore();
+ const { getVariableName, resolveVariableValue, variables } = useBuilderToken();
+ 
+diff --git a/frontend/src/components/BlockProperties.vue b/frontend/src/components/BlockProperties.vue
+index 2a322c9..38f5aac 100644
+--- a/frontend/src/components/BlockProperties.vue
++++ b/frontend/src/components/BlockProperties.vue
+@@ -1,67 +1,150 @@
+ <template>
+-	<div v-if="blockController.isBlockSelected()" class="isolate flex select-none flex-col pb-16">
+-		<div class="sticky top-0 z-[60] mt-[-16px] flex w-full bg-surface-base py-3">
++	<div v-if="blockController.isBlockSelected()" class="isolate flex select-none flex-col pb-10">
++		<header
++			class="sticky top-0 z-[60] -mx-3 -mt-3 space-y-2 border-b border-outline-gray-1 bg-surface-base p-3">
++			<h2 class="text-base font-semibold text-ink-gray-9">{{ selectionLabel }}</h2>
+ 			<BuilderInput
+-				ref="searchInput"
+ 				type="text"
+-				:placeholder="__('Search properties')"
++				:placeholder="__('Buscar propriedades')"
++				:aria-label="__('Buscar propriedades')"
+ 				v-model="builderStore.propertyFilter"
+-				@input="
+-					(value: string) => {
+-						builderStore.propertyFilter = value;
+-					}
+-				" />
+-		</div>
+-		<div class="mt-2 flex flex-col gap-3">
+-			<CollapsibleSection
+-				:sectionName="section.name"
+-				v-for="section in sections"
+-				v-show="showSection(section)"
+-				:key="section.name"
+-				:sectionCollapsed="toValue(section.collapsed) && !builderStore.propertyFilter">
+-				<template v-for="property in getFilteredProperties(section)">
+-					<component :is="property.component" v-bind="property.getProps?.()" v-on="property.events || {}">
+-						{{ property.innerText || "" }}
+-					</component>
++				@input="(value: string) => (builderStore.propertyFilter = value)">
++				<template #prefix>
++					<span class="lucide-search size-3.5 text-ink-gray-5" aria-hidden="true" />
+ 				</template>
++			</BuilderInput>
++		</header>
++
++		<div v-if="searchTerm" class="mt-3 flex flex-col gap-3">
++			<CollapsibleSection v-for="section in panels.advanced" :key="section.name" :sectionName="section.name">
++				<PropertyControls :fields="section.fields" />
+ 			</CollapsibleSection>
++			<p v-if="!panels.advanced.length" class="p-2 text-sm text-ink-gray-6" role="status">
++				{{ __("Nenhuma propriedade encontrada.") }}
++			</p>
+ 		</div>
++
++		<template v-else>
++			<div data-inspector-basic>
++				<section
++					v-for="group in panels.basic"
++					:key="group.name"
++					class="space-y-2.5 border-b border-outline-gray-1 px-0.5 py-3">
++					<h3 class="text-sm font-semibold text-ink-gray-9">{{ group.name }}</h3>
++					<PropertyControls :fields="group.fields" :compact="!showAdvanced" />
++				</section>
++			</div>
++
++			<button
++				type="button"
++				class="mt-2 flex w-full items-center gap-2 rounded-4 px-2 py-2 text-left text-base font-medium text-ink-gray-8 hover:bg-surface-gray-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-4"
++				:aria-expanded="showAdvanced"
++				:aria-controls="advancedId"
++				@click="showAdvanced = !showAdvanced">
++				<span class="lucide-sliders-horizontal size-4 text-ink-gray-6" aria-hidden="true" />
++				{{ __("Avançado") }}
++				<span
++					class="ml-auto size-3.5 text-ink-gray-6"
++					:class="showAdvanced ? 'lucide-chevron-down' : 'lucide-chevron-right'"
++					aria-hidden="true" />
++			</button>
++
++			<div :id="advancedId" :hidden="!showAdvanced" class="mt-3" data-inspector-advanced>
++				<div v-if="showAdvanced" class="flex flex-col gap-3">
++					<CollapsibleSection
++						v-for="section in panels.advanced"
++						:key="section.name"
++						:sectionName="section.name"
++						:sectionCollapsed="toValue(section.collapsed)">
++						<PropertyControls :fields="section.fields" />
++					</CollapsibleSection>
++				</div>
++			</div>
++		</template>
+ 	</div>
+-	<div v-else>
+-		<p class="mt-2 text-center text-sm text-ink-gray-6">{{ __("Select a block to edit properties") }}</p>
+-	</div>
++	<p v-else class="mt-2 text-center text-sm text-ink-gray-6">{{ __("Select a block to edit properties") }}</p>
+ </template>
++
+ <script setup lang="ts">
+-import { propertySections, type PropertySection } from "@/components/BlockPropertySections";
++import {
++	propertySections,
++	type BasicPropertyGroup,
++	type PropertyField,
++	type PropertySection,
++} from "@/components/BlockPropertySections";
++import CollapsibleSection from "@/components/CollapsibleSection.vue";
++import PropertyControls from "@/components/PropertyControls.vue";
+ import useBuilderStore from "@/stores/builderStore";
++import { __ } from "@/translation";
+ import blockController from "@/utils/blockController";
+-import { Ref, ref, toValue } from "vue";
+-import CollapsibleSection from "./CollapsibleSection.vue";
++import { computed, ref, toValue, useId } from "vue";
++
++type InspectorSection = Pick<PropertySection, "name" | "collapsed"> & { fields: PropertyField[] };
+ 
+ const builderStore = useBuilderStore();
++const showAdvanced = ref(false);
++const advancedId = useId();
+ 
+-const sections = propertySections.visible;
++const basicLabels: Record<BasicPropertyGroup, string> = {
++	component: __("Conteúdo do componente"),
++	text: __("Texto"),
++	image: __("Imagem"),
++	link: __("Link"),
++	alignment: __("Alinhamento"),
++	background: __("Fundo"),
++	size: __("Tamanho"),
++	appearance: __("Aparência"),
++};
+ 
+-const searchInput = ref(null) as Ref<HTMLElement | null>;
++const selectionLabel = computed(() => {
++	const [block, secondBlock] = blockController.getSelectedBlocks();
++	if (secondBlock) return __("Editar {0} elementos", [blockController.getSelectedBlocks().length]);
++	if (!block) return "";
++	if (block.isRoot()) return __("Editar página");
++	if (block.extendedFromComponent) return __("Editar componente");
++	if (block.isHeader()) return __("Editar título");
++	if (block.isImage()) return __("Editar imagem");
++	if (block.isInput()) return __("Editar campo");
++	if (block.isButton()) return __("Editar botão");
++	if (block.isText()) return __("Editar texto");
++	if (block.isContainer()) return __("Editar caixa");
++	if (block.isVideo()) return __("Editar vídeo");
++	return __("Editar elemento");
++});
+ 
+-// the registry applies section.condition, so only the "every property is hidden"
+-// case is left here (a blank header otherwise)
+-const showSection = (section: PropertySection) => getFilteredProperties(section).length > 0;
++const normalizeSearch = (value: string) =>
++	value
++		.toLowerCase()
++		.normalize("NFD")
++		.replace(/\p{Diacritic}/gu, "");
++const searchTerm = computed(() => normalizeSearch(builderStore.propertyFilter?.trim() || ""));
+ 
+-const getFilteredProperties = (section: PropertySection) => {
+-	const properties = typeof section.properties === "function" ? section.properties() : section.properties;
+-	return properties.filter((property) => {
+-		let showProperty = true;
+-		if (property.condition) {
+-			showProperty = property.condition();
+-		}
+-		if (showProperty && builderStore.propertyFilter) {
+-			const searchTerm = builderStore.propertyFilter.toLowerCase();
+-			showProperty =
+-				section.name?.toLowerCase().includes(searchTerm) ||
+-				property.searchKeyWords?.toLowerCase().includes(searchTerm);
++const panels = computed(() => {
++	const basic = new Map(
++		Object.entries(basicLabels).map(([id, name]) => [id, { name, fields: [] as PropertyField[] }]),
++	);
++	const advanced: InspectorSection[] = [];
++	if (!blockController.isBlockSelected()) return { basic: [], advanced };
++
++	for (const section of propertySections.visible.value) {
++		const fields: PropertyField[] = [];
++		const properties = toValue(section.properties);
++		for (const property of properties) {
++			if (property.condition && !property.condition()) continue;
++			const basicField = property.basic ?? (section.basic && { group: section.basic });
++
++			if (searchTerm.value) {
++				const searchLabel = basicField && `${basicLabels[basicField.group]} ${basicField.label ?? ""}`;
++				const text = normalizeSearch(`${section.name} ${property.searchKeyWords ?? ""} ${searchLabel || ""}`);
++				if (text.includes(searchTerm.value)) fields.push({ property });
++			} else if (basicField && (!basicField.when || basicField.when())) {
++				basic.get(basicField.group)?.fields.push({ property, basic: basicField });
++			} else {
++				fields.push({ property });
++			}
+ 		}
+-		return showProperty;
+-	});
+-};
++		if (fields.length) advanced.push({ name: section.name, collapsed: section.collapsed, fields });
++	}
++	return { basic: [...basic.values()].filter((group) => group.fields.length), advanced };
++});
+ </script>
+diff --git a/frontend/src/components/BlockPropertySections/AlignmentSection.ts b/frontend/src/components/BlockPropertySections/AlignmentSection.ts
+index 7af6fbd..d867a7c 100644
+--- a/frontend/src/components/BlockPropertySections/AlignmentSection.ts
++++ b/frontend/src/components/BlockPropertySections/AlignmentSection.ts
+@@ -24,6 +24,7 @@ const getAlignment = (block: Block) => {
+ 
+ export default {
+ 	name: __("Alinhamento"),
++	basic: "alignment",
+ 	condition: () => getAlignableSelection().length > 0,
+ 	properties: [
+ 		{
+diff --git a/frontend/src/components/BlockPropertySections/DimensionSection.ts b/frontend/src/components/BlockPropertySections/DimensionSection.ts
+index 3745105..2d28839 100644
+--- a/frontend/src/components/BlockPropertySections/DimensionSection.ts
++++ b/frontend/src/components/BlockPropertySections/DimensionSection.ts
+@@ -1,10 +1,19 @@
+ import DimensionInput from "@/components/DimensionInput.vue";
++import blockController from "@/utils/blockController";
+ import { __ } from "@/translation";
+ 
++const hasEditableSize = () =>
++	blockController
++		.getSelectedBlocks()
++		.every(
++			(block) => !block.isRoot() && (block.isContainer() || block.isImage() || block.extendedFromComponent),
++		);
++
+ const dimensionSectionProperties = [
+ 	{
+ 		component: DimensionInput,
+ 		searchKeyWords: "Width",
++		basic: { group: "size", label: __("Largura"), compact: true, when: hasEditableSize },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Width"),
+@@ -44,6 +53,7 @@ const dimensionSectionProperties = [
+ 	{
+ 		component: DimensionInput,
+ 		searchKeyWords: "Height",
++		basic: { group: "size", label: __("Altura"), compact: true, when: hasEditableSize },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Height"),
+diff --git a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+index efad97b..6865a23 100644
+--- a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
++++ b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+@@ -1,4 +1,5 @@
+ import AttributePropertyControl from "@/components/Controls/AttributePropertyControl.vue";
++import ImageFilterControl from "@/components/ImageFilterControl.vue";
+ import ImageUploadInput from "@/components/ImageUploadInput.vue";
+ import blockController from "@/utils/blockController";
+ import { getOptimizeButtonText, optimizeImage, shouldShowOptimizeButton } from "@/utils/imageUtils";
+@@ -9,10 +10,19 @@ import { __ } from "@/translation";
+ const imageOptionsSectionProperties = [
+ 	{
+ 		component: AttributePropertyControl,
++		basic: {
++			group: "image",
++			label: __("URL"),
++			compact: true,
++			when: () => !blockController.multipleBlocksSelected(),
++		},
+ 		getProps: () => {
+ 			return {
+ 				component: ImageUploadInput,
+-				key: blockController.getSelectedBlocks().map((block) => block.blockId).join(":"),
++				key: blockController
++					.getSelectedBlocks()
++					.map((block) => block.blockId)
++					.join(":"),
+ 				propertyKey: "src",
+ 				label: __("Image URL"),
+ 				allowDynamicValue: true,
+@@ -71,6 +81,12 @@ const imageOptionsSectionProperties = [
+ 	},
+ 	{
+ 		component: AttributePropertyControl,
++		basic: {
++			group: "image",
++			label: __("Descrição"),
++			compact: true,
++			when: () => !blockController.multipleBlocksSelected(),
++		},
+ 		getProps: () => {
+ 			return {
+ 				propertyKey: "alt",
+@@ -83,6 +99,13 @@ const imageOptionsSectionProperties = [
+ 		searchKeyWords: "Alt, Text, AltText, Alternate Text",
+ 		condition: () => blockController.isImage(),
+ 	},
++	{
++		component: ImageFilterControl,
++		basic: { group: "appearance" },
++		getProps: () => ({ key: blockController.getFirstSelectedBlock()?.blockId }),
++		searchKeyWords: "Filter, Filtros, Brilho, Contraste, Saturação, Tons de cinza, Desfoque",
++		condition: () => !blockController.multipleBlocksSelected(),
++	},
+ ];
+ 
+ export default {
+diff --git a/frontend/src/components/BlockPropertySections/LinkSection.ts b/frontend/src/components/BlockPropertySections/LinkSection.ts
+index a58c826..255423a 100644
+--- a/frontend/src/components/BlockPropertySections/LinkSection.ts
++++ b/frontend/src/components/BlockPropertySections/LinkSection.ts
+@@ -28,6 +28,9 @@ const getPageOptions = () =>
+ 
+ const getHref = () => String(blockController.getAttribute("href") || "");
+ 
++const isCommonLink = () =>
++	blockController.isText() || blockController.isImage() || blockController.isButton();
++
+ const isSectionLink = () => getHref().startsWith("#");
+ 
+ const scrollBehaviorOptions = [
+@@ -52,6 +55,12 @@ const setHref = async (val: string) => {
+ const linkSectionProperties = [
+ 	{
+ 		component: AttributePropertyControl,
++		basic: {
++			group: "link",
++			label: __("Destino"),
++			compact: true,
++			when: () => isCommonLink() && !isSectionLink(),
++		},
+ 		getProps: () => {
+ 			return {
+ 				label: __("Link To"),
+@@ -84,6 +93,12 @@ const linkSectionProperties = [
+ 	},
+ 	{
+ 		component: AttributePropertyControl,
++		basic: {
++			group: "link",
++			label: __("Destino"),
++			compact: true,
++			when: () => isCommonLink() && isSectionLink(),
++		},
+ 		getProps: () => {
+ 			return {
+ 				label: __("Scroll To"),
+diff --git a/frontend/src/components/BlockPropertySections/StandardPropsInputSection.ts b/frontend/src/components/BlockPropertySections/StandardPropsInputSection.ts
+index e216d11..a9b9d08 100644
+--- a/frontend/src/components/BlockPropertySections/StandardPropsInputSection.ts
++++ b/frontend/src/components/BlockPropertySections/StandardPropsInputSection.ts
+@@ -39,6 +39,7 @@ const getPropsMap = (propName: string, propDetails: BlockProps[string]) => {
+ 		case "image":
+ 			map = {
+ 				component: ImageUploadInput,
++				showUploadButton: true,
+ 				imageURL: blockController.getBlockProps()[propName].value as string,
+ 				imageFit:
+ 					propDetails.propOptions?.options?.imageFit ||
+@@ -132,11 +133,15 @@ const getStandardPropsInputSection = () => {
+ 			BasePropertyControl;
+ 		const getProps = () => {
+ 			const props = getPropsMap(propKey, propDetails);
+-			return props;
++			return {
++				...props,
++				key: JSON.stringify([blockController.getFirstSelectedBlock()?.blockId, propKey]),
++			};
+ 		};
+ 		const events = getEventsMap(propKey, propDetails);
+ 		sections.push({
+ 			component,
++			basic: { group: "component", compact: component === BasePropertyControl },
+ 			getProps,
+ 			events,
+ 			searchKeyWords: [propKey, propDetails.label].join(", "),
+diff --git a/frontend/src/components/BlockPropertySections/StyleSection.ts b/frontend/src/components/BlockPropertySections/StyleSection.ts
+index 338c11e..909c7c0 100644
+--- a/frontend/src/components/BlockPropertySections/StyleSection.ts
++++ b/frontend/src/components/BlockPropertySections/StyleSection.ts
+@@ -1,6 +1,14 @@
+ import BackgroundHandler from "@/components/BackgroundHandler.vue";
++import ColorInput from "@/components/Controls/ColorInput.vue";
++import RangeInput from "@/components/Controls/RangeInput.vue";
++import SplitPropertyControl from "@/components/Controls/SplitPropertyControl.vue";
++import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue";
++import ShadowHandler from "@/components/ShadowHandler.vue";
++import { __ } from "@/translation";
++import blockController from "@/utils/blockController";
+ import { cssUrl } from "@/utils/helpers";
+ import { getOptimizeButtonText, optimizeImage, shouldShowOptimizeButton } from "@/utils/imageUtils";
++import { BORDER_UNIT_OPTIONS, RADIUS_UNIT_OPTIONS, ROTATION_UNIT_OPTIONS } from "@/utils/unitOptions";
+ import { Button } from "frappe-ui";
+ import { computed } from "vue";
+ 
+@@ -8,14 +16,18 @@ const backgroundImageURL = () => {
+ 	const bg = (blockController.getStyle("backgroundImage") as string) || "";
+ 	return bg && !bg.includes("gradient") ? bg.replace(/^url\(['"]?|['"]?\)$/g, "") : "";
+ };
+-import ColorInput from "@/components/Controls/ColorInput.vue";
+-import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue";
+-import blockController from "@/utils/blockController";
+-import { BORDER_UNIT_OPTIONS, RADIUS_UNIT_OPTIONS, ROTATION_UNIT_OPTIONS } from "@/utils/unitOptions";
+-import RangeInput from "../Controls/RangeInput.vue";
+-import ShadowHandler from "@/components/ShadowHandler.vue";
+-import SplitPropertyControl from "@/components/Controls/SplitPropertyControl.vue";
+-import { __ } from "@/translation";
++
++const isTextBlock = () =>
++	!blockController.multipleBlocksSelected() && (blockController.isText() || blockController.isButton());
++
++const isBox = () =>
++	!blockController.multipleBlocksSelected() &&
++	(blockController.isContainer() ||
++		blockController.isButton() ||
++		Boolean(blockController.getFirstSelectedBlock()?.extendedFromComponent));
++
++const canEditBorder = () =>
++	isBox() || (!blockController.multipleBlocksSelected() && blockController.isImage());
+ 
+ const hasBorder = () =>
+ 	Boolean(blockController.getStyle("borderColor") || blockController.getStyle("borderWidth"));
+@@ -46,14 +58,16 @@ const overflowOptions = [
+ const styleSectionProperties = [
+ 	{
+ 		component: StylePropertyControl,
++		basic: { group: "appearance", label: __("Opacidade"), compact: true },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Opacity"),
+ 				propertyKey: "opacity",
+ 				enableSlider: false,
+ 				component: RangeInput,
++				ariaLabel: __("Opacidade"),
+ 				getModelValue: () => {
+-					return blockController.getStyle("opacity") || 1;
++					return blockController.getStyle("opacity") ?? 1;
+ 				},
+ 				min: 0,
+ 				max: 1,
+@@ -65,6 +79,7 @@ const styleSectionProperties = [
+ 	},
+ 	{
+ 		component: BackgroundHandler,
++		basic: { group: "background", compact: true, when: isBox },
+ 		getProps: () => {},
+ 		usedStyleProperties: [
+ 			"background",
+@@ -95,28 +110,49 @@ const styleSectionProperties = [
+ 			click: () =>
+ 				optimizeImage({
+ 					imageUrl: backgroundImageURL(),
+-					onSuccess: (newUrl: string) =>
+-						blockController.setStyle("backgroundImage", cssUrl(newUrl)),
++					onSuccess: (newUrl: string) => blockController.setStyle("backgroundImage", cssUrl(newUrl)),
+ 				}),
+ 		},
+ 		condition: () => shouldShowOptimizeButton(backgroundImageURL()),
+ 	},
+ 	{
+ 		component: StylePropertyControl,
++		basic: {
++			group: "text",
++			label: __("Cor"),
++			compact: true,
++			when: isTextBlock,
++		},
+ 		getProps: () => {
+ 			return {
+ 				propertyKey: "color",
+ 				component: ColorInput,
+ 				label: __("Text Color"),
+ 				popoverOffset: 120,
+-				setModelValue: (value: StyleValue) =>
+-					blockController.setTextColor(typeof value === "string" && value ? value : null),
++				getModelValue: () => {
++					const editor = blockController.getTextSelectionEditor();
++					return isTextBlock() && editor
++						? String(editor.getAttributes("textStyle").color ?? "")
++						: (blockController.getNativeStyle("color") ?? "");
++				},
++				setModelValue: (value: StyleValue) => {
++					const color = typeof value === "string" && value ? value : null;
++					if (!isTextBlock()) return blockController.setTextColor(color);
++					const editor = blockController.getTextSelectionEditor();
++					if (editor) {
++						if (color) editor.commands.setColor(color);
++						else editor.commands.unsetColor();
++					} else {
++						blockController.setStyle("color", color);
++					}
++				},
+ 			};
+ 		},
+ 		searchKeyWords: "Text, Color, TextColor, Text Color",
+ 	},
+ 	{
+ 		component: StylePropertyControl,
++		basic: { group: "appearance", label: __("Cor da borda"), compact: true, when: canEditBorder },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Border Color"),
+@@ -177,12 +213,18 @@ const styleSectionProperties = [
+ 	},
+ 	{
+ 		component: ShadowHandler,
++		basic: {
++			group: "appearance",
++			compact: true,
++			when: () => !blockController.multipleBlocksSelected() && !blockController.isRoot(),
++		},
+ 		getProps: () => {},
+ 		usedStyleProperties: ["box-shadow"],
+ 		searchKeyWords: "Shadow, BoxShadow, Box Shadow",
+ 	},
+ 	{
+ 		component: SplitPropertyControl,
++		basic: { group: "appearance", label: __("Cantos"), compact: true, when: canEditBorder },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Radius"),
+diff --git a/frontend/src/components/BlockPropertySections/TypographySection.ts b/frontend/src/components/BlockPropertySections/TypographySection.ts
+index 57af62b..6ddeb4c 100644
+--- a/frontend/src/components/BlockPropertySections/TypographySection.ts
++++ b/frontend/src/components/BlockPropertySections/TypographySection.ts
+@@ -3,6 +3,7 @@ import BasePropertyControl from "@/components/Controls/BasePropertyControl.vue";
+ import FontInput from "@/components/Controls/FontInput.vue";
+ import OptionToggle from "@/components/Controls/OptionToggle.vue";
+ import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue";
++import EditTextControl from "@/components/EditTextControl.vue";
+ import blockController from "@/utils/blockController";
+ import { setFont as _setFont, getFontWeightOptions, loadFontList } from "@/utils/fontManager";
+ import { BOX_UNIT_OPTIONS } from "@/utils/unitOptions";
+@@ -10,12 +11,27 @@ import { __ } from "@/translation";
+ import { computed } from "vue";
+ 
+ const setFont = (font: string) => {
+-	_setFont(font).then(() => {
+-		blockController.setFontFamily(font);
+-	});
++	const editor = blockController.getTextSelectionEditor();
++	if (editor) {
++		if (font) editor.commands.setFontFamily(font);
++		else editor.commands.unsetFontFamily();
++		void _setFont(font);
++		return;
++	}
++	const blocks = blockController.getSelectedBlocks();
++	void _setFont(font).then(() => blocks.forEach((block) => block.setStyle("fontFamily", font)));
+ };
+ 
++const isTextSelection = () =>
++	!blockController.multipleBlocksSelected() && (blockController.isText() || blockController.isButton());
++
+ const typographySectionProperties = [
++	{
++		component: EditTextControl,
++		basic: { group: "text" },
++		searchKeyWords: "Editar texto, formatação, negrito, itálico, sublinhado, text formatting",
++		condition: isTextSelection,
++	},
+ 	{
+ 		component: BasePropertyControl,
+ 		getProps: () => {
+@@ -37,17 +53,23 @@ const typographySectionProperties = [
+ 	},
+ 	{
+ 		component: StylePropertyControl,
++		basic: { group: "text", label: __("Fonte"), compact: true, when: isTextSelection },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Family"),
+ 				component: FontInput,
+ 				propertyKey: "fontFamily",
+-				getModelValue: () => blockController.getFontFamily(),
++				getModelValue: () => {
++					const editor = blockController.getTextSelectionEditor();
++					return editor
++						? String(editor.getAttributes("textStyle").fontFamily ?? "")
++						: (blockController.getNativeStyle("fontFamily") ?? "");
++				},
+ 				setModelValue: (val: string) => setFont(val),
+ 			};
+ 		},
+ 		searchKeyWords: "Font, Family, FontFamily",
+-		condition: () => blockController.isText() || blockController.isContainer(),
++		condition: () => blockController.isText() || blockController.isContainer() || blockController.isButton(),
+ 	},
+ 	{
+ 		component: StylePropertyControl,
+@@ -72,6 +94,7 @@ const typographySectionProperties = [
+ 	},
+ 	{
+ 		component: StylePropertyControl,
++		basic: { group: "text", label: __("Tamanho"), compact: true, when: isTextSelection },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Size"),
+@@ -79,10 +102,25 @@ const typographySectionProperties = [
+ 				enableSlider: true,
+ 				minValue: 1,
+ 				unitOptions: BOX_UNIT_OPTIONS,
++				getModelValue: () => {
++					const editor = blockController.getTextSelectionEditor();
++					return editor
++						? String(editor.getAttributes("textStyle").fontSize ?? "")
++						: (blockController.getNativeStyle("fontSize") ?? "");
++				},
++				setModelValue: (value: StyleValue) => {
++					const editor = blockController.getTextSelectionEditor();
++					if (editor) {
++						if (value) editor.commands.setFontSize(String(value));
++						else editor.commands.unsetFontSize();
++					} else {
++						blockController.setStyle("fontSize", value);
++					}
++				},
+ 			};
+ 		},
+ 		searchKeyWords: "Font, Size, FontSize",
+-		condition: () => blockController.isText() || blockController.isInput(),
++		condition: () => blockController.isText() || blockController.isInput() || blockController.isButton(),
+ 	},
+ 	{
+ 		component: StylePropertyControl,
+@@ -144,6 +182,7 @@ const typographySectionProperties = [
+ 	},
+ 	{
+ 		component: StylePropertyControl,
++		basic: { group: "text", label: __("Alinhar"), compact: true, when: isTextSelection },
+ 		getProps: () => {
+ 			return {
+ 				label: __("Align"),
+@@ -179,14 +218,18 @@ const typographySectionProperties = [
+ 			};
+ 		},
+ 		searchKeyWords: "Font, Align, TextAlign, Text Align, Left, Center, Right, Justify",
+-		condition: () => blockController.isText(),
++		condition: () => blockController.isText() || blockController.isButton(),
+ 	},
+ ];
+ 
+ export default {
+ 	name: __("Typography"),
+ 	properties: typographySectionProperties,
+-	condition: () => blockController.isText() || blockController.isContainer() || blockController.isInput(),
++	condition: () =>
++		blockController.isText() ||
++		blockController.isContainer() ||
++		blockController.isInput() ||
++		blockController.isButton(),
+ 	// a container only sets the font its children inherit, so it opens once one is set
+ 	collapsed: computed(
+ 		() =>
+diff --git a/frontend/src/components/BlockPropertySections/index.ts b/frontend/src/components/BlockPropertySections/index.ts
+index eb1a1da..6b89315 100644
+--- a/frontend/src/components/BlockPropertySections/index.ts
++++ b/frontend/src/components/BlockPropertySections/index.ts
+@@ -22,6 +22,16 @@ import videoOptionsSection from "@/components/BlockPropertySections/VideoOptions
+ import { createRegistry, type RegistryItem } from "@/utils/createRegistry";
+ import type { Component, ComputedRef } from "vue";
+ 
++export type BasicPropertyGroup =
++	"component" | "text" | "image" | "link" | "alignment" | "background" | "size" | "appearance";
++
++export type BasicProperty = {
++	group: BasicPropertyGroup;
++	label?: string;
++	compact?: boolean;
++	when?: () => boolean;
++};
++
+ export type BlockProperty = {
+ 	component: Component;
+ 	getProps?: () => Record<string, unknown>;
+@@ -30,11 +40,15 @@ export type BlockProperty = {
+ 	condition?: () => boolean;
+ 	innerText?: string;
+ 	usedStyleProperties?: string[];
++	basic?: BasicProperty;
+ };
+ 
++export type PropertyField = { property: BlockProperty; basic?: BasicProperty };
++
+ export type PropertySection = RegistryItem & {
+ 	properties: BlockProperty[] | (() => BlockProperty[]);
+ 	collapsed?: boolean | ComputedRef<boolean>;
++	basic?: BasicPropertyGroup;
+ };
+ 
+ export const propertySections = createRegistry<PropertySection>();
+diff --git a/frontend/src/components/Controls/BasePropertyControl.vue b/frontend/src/components/Controls/BasePropertyControl.vue
+index 567d54f..b8507f1 100644
+--- a/frontend/src/components/Controls/BasePropertyControl.vue
++++ b/frontend/src/components/Controls/BasePropertyControl.vue
+@@ -129,6 +129,7 @@ const props = withDefaults(
+ 		events?: Record<string, unknown>;
+ 		defaultValue?: string | number | boolean;
+ 		allowDynamicValue?: boolean;
++		compact?: boolean;
+ 		labelPlacement?: "left" | "top";
+ 		variants?: Array<{ name: string; property: string; label: string }>;
+ 		getVariantValue?: (variant: string) => string | number | boolean;
+@@ -151,7 +152,7 @@ const props = withDefaults(
+ );
+ 
+ const showDropdown = computed(() => {
+-	return props.allowDynamicValue || (props.variants && props.variants.length > 0);
++	return !props.compact && (props.allowDynamicValue || props.variants.length > 0);
+ });
+ 
+ const inheritedControlAttrs = computed(() => {
+@@ -315,7 +316,7 @@ watch(
+ );
+ 
+ const visibleVariants = computed(() => {
+-	if (!props.variants?.length) return [];
++	if (props.compact || !props.variants?.length) return [];
+ 	return props.variants.filter(
+ 		(variant) => getRawVariantValue(variant.name) || addedVariants.value.has(variant.name),
+ 	);
+diff --git a/frontend/src/components/Controls/RangeInput.vue b/frontend/src/components/Controls/RangeInput.vue
+index 9f89d14..e3d63b7 100644
+--- a/frontend/src/components/Controls/RangeInput.vue
++++ b/frontend/src/components/Controls/RangeInput.vue
+@@ -15,6 +15,7 @@
+ 			@update:modelValue="$emit('update:modelValue', $event)"></BuilderInput>
+ 		<input
+ 			type="range"
++			:aria-label="ariaLabel || label"
+ 			:max="max"
+ 			:min="min"
+ 			:step="step"
+@@ -33,6 +34,7 @@ import { nextTick, onMounted, ref, watch } from "vue";
+ const props = defineProps<{
+ 	modelValue?: number | string;
+ 	label?: string;
++	ariaLabel?: string;
+ 	min?: number;
+ 	max?: number;
+ 	step?: number;
+@@ -118,6 +120,10 @@ watch(() => props.modelValue, updatePercent);
+ .range-input:focus {
+ 	@apply outline-none;
+ }
++.range-input:focus-visible {
++	outline: 2px solid var(--outline-gray-4);
++	outline-offset: 5px;
++}
+ 
+ /* Hide outline for all browsers */
+ .range-input::-webkit-slider-thumb:focus {
+diff --git a/frontend/src/components/EditTextControl.vue b/frontend/src/components/EditTextControl.vue
+new file mode 100644
+index 0000000..c23ecb4
+--- /dev/null
++++ b/frontend/src/components/EditTextControl.vue
+@@ -0,0 +1,66 @@
++<template>
++	<div v-if="textBlock" class="flex flex-col gap-2">
++		<Button
++			v-if="!editor"
++			class="w-full"
++			variant="outline"
++			icon-left="lucide-pencil"
++			:label="__('Editar no canvas')"
++			@click="editText" />
++		<div
++			v-else-if="!editor.state.selection.empty"
++			class="flex gap-1"
++			role="group"
++			:aria-label="__('Formatação do trecho selecionado')">
++			<Button
++				v-for="mark in marks"
++				:key="mark.name"
++				class="flex-1"
++				:icon="mark.icon"
++				:variant="editor.isActive(mark.name) ? 'subtle' : 'ghost'"
++				:aria-label="mark.label"
++				:aria-pressed="editor.isActive(mark.name)"
++				:title="mark.label"
++				@mousedown.prevent
++				@click="editor.chain().focus(undefined, { scrollIntoView: false }).toggleMark(mark.name).run()" />
++		</div>
++	</div>
++</template>
++
++<script setup lang="ts">
++import useCanvasStore from "@/stores/canvasStore";
++import { __ } from "@/translation";
++import blockController from "@/utils/blockController";
++import { Button } from "frappe-ui";
++import { computed } from "vue";
++
++const marks = [
++	{ name: "bold", icon: "lucide-bold", label: __("Negrito no trecho") },
++	{ name: "italic", icon: "lucide-italic", label: __("Itálico no trecho") },
++	{ name: "underline", icon: "lucide-underline", label: __("Sublinhado no trecho") },
++	{ name: "strike", icon: "lucide-strikethrough", label: __("Tachado no trecho") },
++];
++
++const canvasStore = useCanvasStore();
++const textBlock = computed(() => {
++	const block = blockController.getFirstSelectedBlock();
++	if (!block) return null;
++	const textChildren = block.getChildren().filter((child) => child.isText() && !child.hasChildren());
++	const target = block.hasChildren() ? (textChildren.length === 1 ? textChildren[0] : null) : block;
++	if (target?.getDataKey("property") === "innerHTML" && target.getDataKey("key")) return null;
++	if (target?.getDynamicValues().some((value) => value.property === "innerHTML" && value.key)) return null;
++	return target;
++});
++
++const editor = computed(() =>
++	textBlock.value && canvasStore.editableBlock === textBlock.value ? textBlock.value.getEditor() : null,
++);
++
++const editText = () => {
++	const block = textBlock.value;
++	if (!block) return;
++	if (!canvasStore.activeCanvas?.isSelected(block)) canvasStore.selectBlock(block, null);
++	canvasStore.activeCanvas?.scrollBlockIntoView(block);
++	canvasStore.editableBlock = block;
++};
++</script>
+diff --git a/frontend/src/components/ImageFilterControl.vue b/frontend/src/components/ImageFilterControl.vue
+new file mode 100644
+index 0000000..d41da72
+--- /dev/null
++++ b/frontend/src/components/ImageFilterControl.vue
+@@ -0,0 +1,77 @@
++<template>
++	<Popover side="left" align="start" :offset="12" bare>
++		<template #trigger>
++			<Button
++				variant="outline"
++				class="w-full"
++				icon-left="lucide-sliders-horizontal"
++				:label="__('Filtros da imagem')" />
++		</template>
++		<div
++			class="max-h-[75vh] w-64 space-y-4 overflow-y-auto rounded-6 border border-outline-gray-2 bg-surface-base p-3 shadow-xl">
++			<div v-for="filter in filters" :key="filter.name" class="space-y-2">
++				<div class="flex justify-between gap-2 text-sm text-ink-gray-8">
++					<span>{{ filter.label }}</span>
++					<span class="tabular-nums text-ink-gray-6">{{ getValue(filter) }}{{ filter.unit }}</span>
++				</div>
++				<RangeInput
++					:aria-label="filter.label"
++					:min="filter.min"
++					:max="filter.max"
++					:step="1"
++					:model-value="getValue(filter)"
++					hide-input
++					@update:model-value="(value) => setValue(filter, Number(value))" />
++			</div>
++		</div>
++	</Popover>
++</template>
++
++<script setup lang="ts">
++import RangeInput from "@/components/Controls/RangeInput.vue";
++import { __ } from "@/translation";
++import blockController from "@/utils/blockController";
++import { splitCssValueList } from "@/utils/cssUtils";
++import { Button, Popover } from "frappe-ui";
++import { computed } from "vue";
++
++const filters = [
++	{ name: "hue-rotate", label: __("Tonalidade"), min: -180, max: 180, initial: 0, unit: "deg" },
++	{ name: "saturate", label: __("Saturação"), min: 0, max: 300, initial: 100, unit: "%" },
++	{ name: "brightness", label: __("Brilho"), min: 0, max: 300, initial: 100, unit: "%" },
++	{ name: "contrast", label: __("Contraste"), min: 0, max: 300, initial: 100, unit: "%" },
++	{ name: "invert", label: __("Inversão"), min: 0, max: 100, initial: 0, unit: "%" },
++	{ name: "sepia", label: __("Sépia"), min: 0, max: 100, initial: 0, unit: "%" },
++	{ name: "blur", label: __("Desfoque"), min: 0, max: 20, initial: 0, unit: "px" },
++	{ name: "grayscale", label: __("Tons de cinza"), min: 0, max: 100, initial: 0, unit: "%" },
++];
++
++type Filter = (typeof filters)[number];
++
++const activeFilters = computed(() =>
++	splitCssValueList(String(blockController.getStyle("filter") || "")).filter((part) => part.includes("(")),
++);
++
++const hasFilter = (part: string, filter: Filter) => part.toLowerCase().startsWith(filter.name + "(");
++
++const getValue = (filter: Filter) => {
++	const part = activeFilters.value.find((part) => hasFilter(part, filter));
++	const argument = part?.slice(filter.name.length + 1, -1).trim();
++	if (!argument) return filter.initial;
++	const match = /^(-?(?:\d*\.)?\d+)(%|px|deg)?$/i.exec(argument);
++	if (!match) return filter.initial;
++	const number = Number(match[1]);
++	return filter.unit === "%" && !match[2] ? Math.round(number * 100) : number;
++};
++
++const setValue = (filter: Filter, value: number) => {
++	if (!Number.isFinite(value)) return;
++	const parts = [...activeFilters.value];
++	const index = parts.findIndex((part) => hasFilter(part, filter));
++	const next = `${filter.name}(${value}${filter.unit})`;
++	if (index >= 0) parts.splice(index, 1, ...(value === filter.initial ? [] : [next]));
++	else if (value !== filter.initial) parts.push(next);
++	else return;
++	blockController.setStyle("filter", parts.join(" ") || "none");
++};
++</script>
+diff --git a/frontend/src/components/ImageUploadInput.vue b/frontend/src/components/ImageUploadInput.vue
+index 3e37a67..4e55357 100644
+--- a/frontend/src/components/ImageUploadInput.vue
++++ b/frontend/src/components/ImageUploadInput.vue
+@@ -127,7 +127,7 @@
+ 				</template>
+ 			</Popover>
+ 			<Button
+-				v-if="labelPosition === 'left' && objectPosition !== undefined"
++				v-if="labelPosition === 'left' && (showUploadButton || objectPosition !== undefined)"
+ 				ref="uploadButton"
+ 				class="mt-2 w-full"
+ 				variant="outline"
+@@ -167,6 +167,7 @@ const props = withDefaults(
+ 		targetRatio?: number;
+ 		description?: string;
+ 		popoverOffset?: number;
++		showUploadButton?: boolean;
+ 	}>(),
+ 	{
+ 		labelPosition: "left",
+@@ -183,7 +184,7 @@ const uploadButton = ref<InstanceType<typeof Button> | null>(null);
+ watch(
+ 	() => builderStore.openImageUpload,
+ 	(val) => {
+-		if (val && uploadButton.value) {
++		if (val && props.objectPosition !== undefined && uploadButton.value) {
+ 			builderStore.openImageUpload = false;
+ 			uploadButton.value.$el.click();
+ 		}
+diff --git a/frontend/src/components/PropertyControls.vue b/frontend/src/components/PropertyControls.vue
+new file mode 100644
+index 0000000..8459065
+--- /dev/null
++++ b/frontend/src/components/PropertyControls.vue
+@@ -0,0 +1,25 @@
++<template>
++	<component
++		v-for="(field, index) in fields"
++		:is="field.property.component"
++		v-bind="controlProps(field, index)"
++		v-on="field.property.events || {}">
++		{{ field.property.innerText || "" }}
++	</component>
++</template>
++
++<script setup lang="ts">
++import type { PropertyField } from "@/components/BlockPropertySections";
++
++const props = defineProps<{
++	fields: PropertyField[];
++	compact?: boolean;
++}>();
++
++const controlProps = ({ property, basic }: PropertyField, index: number) => ({
++	key: index,
++	...property.getProps?.(),
++	...(basic?.label && { label: basic.label }),
++	...(basic?.compact && { compact: props.compact }),
++});
++</script>
+diff --git a/frontend/src/components/ShadowHandler.vue b/frontend/src/components/ShadowHandler.vue
+index 27a3e93..0d9612d 100644
+--- a/frontend/src/components/ShadowHandler.vue
++++ b/frontend/src/components/ShadowHandler.vue
+@@ -6,7 +6,19 @@
+ 				@focusin="updateActiveState"
+ 				@click.capture="onAnchorClick"
+ 				@click="openOnInputClick">
++				<div v-if="compact" class="flex w-full items-center gap-2">
++					<InputLabel class="w-1/3 min-w-[88px] shrink-0">{{ __("Sombra") }}</InputLabel>
++					<Button
++						class="flex-1 justify-between"
++						variant="subtle"
++						icon-right="lucide-chevron-down"
++						:label="simplePresetLabel"
++						:aria-label="__('Escolher sombra')"
++						:aria-expanded="isOpen"
++						@click="toggleForState(null)" />
++				</div>
+ 				<StylePropertyControl
++					v-else
+ 					propertyKey="boxShadow"
+ 					:component="Input"
+ 					:label="__('Shadow')"
+@@ -19,8 +31,10 @@
+ 					:setVariantValue="handleSetVariant"
+ 					@update:modelValue="setBoxShadow">
+ 					<template #prefix="{ variant }">
+-						<div
+-							class="absolute left-2 top-[6px] size-4 cursor-pointer rounded-4 border border-outline-gray-1 shadow-sm"
++						<button
++							type="button"
++							:aria-label="__('Escolher sombra')"
++							class="absolute left-2 top-[6px] size-4 cursor-pointer rounded-4 border border-outline-gray-1 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-4"
+ 							@click="toggleForState(variant)"
+ 							:style="{
+ 								backgroundColor: shadowConfigs[0]?.color ?? 'transparent',
+@@ -31,6 +45,21 @@
+ 		</template>
+ 		<template #default>
+ 			<div
++				v-if="compact"
++				class="shadow-popover-body flex w-48 flex-col gap-1 rounded-6 border border-outline-gray-1 bg-surface-base p-2 shadow-xl"
++				role="group"
++				:aria-label="__('Estilos de sombra')">
++				<Button
++					v-for="preset in simplePresets"
++					:key="preset.value"
++					class="!justify-start"
++					:variant="currentPreset === preset.value ? 'subtle' : 'ghost'"
++					:aria-pressed="currentPreset === preset.value"
++					:label="preset.simpleLabel"
++					@click="setSimplePreset(preset.value)" />
++			</div>
++			<div
++				v-else
+ 				class="shadow-popover-body max-h-[80vh] w-64 select-none overflow-y-auto rounded-6 border border-outline-gray-1 bg-surface-base p-3 shadow-xl">
+ 				<div class="mb-3 space-y-3">
+ 					<div
+@@ -149,6 +178,8 @@ import { useAnchoredPopover } from "@/utils/useAnchoredPopover";
+ import { Button, Popover, Tooltip } from "frappe-ui";
+ import { computed, reactive, ref, watch } from "vue";
+ 
++defineProps<{ compact?: boolean }>();
++
+ const SHADOW_CONTROLS = [
+ 	{ key: "x", label: __("X Offset"), prefix: "X" },
+ 	{ key: "y", label: __("Y Offset"), prefix: "Y" },
+@@ -189,13 +220,25 @@ const currentPreviewShadow = computed(() => shadowConfigs.map(formatShadow).join
+ const getBoxShadowValue = (state: string | null) =>
+ 	(blockController.getStyle(getStyleKey("boxShadow", state)) || "") as string;
+ 
+-const presetOptions = [
+-	{ label: __("None"), value: "none" },
+-	{ label: __("Small"), value: "#0000000d 0px 1px 2px 0px, #0000000d 0px 1px 3px 0px" },
+-	{ label: __("Medium"), value: "#0000001a 0px 10px 15px -3px, #0000001a 0px 4px 6px -4px" },
+-	{ label: __("Large"), value: "#0000001a 0px 20px 25px -5px, #0000001a 0px 10px 10px -5px" },
+-	{ label: __("Custom"), value: "custom" },
++const simplePresets = [
++	{ label: __("None"), simpleLabel: __("Sem sombra"), value: "none" },
++	{
++		label: __("Small"),
++		simpleLabel: __("Suave"),
++		value: "#0000000d 0px 1px 2px 0px, #0000000d 0px 1px 3px 0px",
++	},
++	{
++		label: __("Medium"),
++		simpleLabel: __("Média"),
++		value: "#0000001a 0px 10px 15px -3px, #0000001a 0px 4px 6px -4px",
++	},
++	{
++		label: __("Large"),
++		simpleLabel: __("Forte"),
++		value: "#0000001a 0px 20px 25px -5px, #0000001a 0px 10px 10px -5px",
++	},
+ ];
++const presetOptions = [...simplePresets, { label: __("Custom"), value: "custom" }];
+ 
+ const currentPreset = computed(() => {
+ 	const val = boxShadow.value;
+@@ -203,6 +246,16 @@ const currentPreset = computed(() => {
+ 	return presetOptions.find((p) => p.value === val)?.value || "custom";
+ });
+ 
++const simplePresetLabel = computed(
++	() =>
++		simplePresets.find((preset) => preset.value === currentPreset.value)?.simpleLabel || __("Personalizada"),
++);
++
++const setSimplePreset = (value: string) => {
++	setBoxShadow(value);
++	toggle(false);
++};
++
+ const applyPreset = (val: string) => (val === "none" ? clearShadow() : val !== "custom" && setBoxShadow(val));
+ 
+ interface ShadowConfig {
+diff --git a/frontend/src/components/TextBlock.vue b/frontend/src/components/TextBlock.vue
+index 2563198..bb1511d 100644
+--- a/frontend/src/components/TextBlock.vue
++++ b/frontend/src/components/TextBlock.vue
+@@ -40,7 +40,7 @@ import { setFontFromHTML } from "@/utils/fontManager";
+ import type { PauseId } from "@/utils/useCanvasHistory";
+ import { Color } from "@tiptap/extension-color";
+ import { FontFamily } from "@tiptap/extension-font-family";
+-import { TextStyle } from "@tiptap/extension-text-style";
++import { FontSize, TextStyle } from "@tiptap/extension-text-style";
+ import { Underline } from "@tiptap/extension-underline";
+ import { Selection } from "@tiptap/extensions";
+ import { Plugin, PluginKey } from "@tiptap/pm/state";
+@@ -263,6 +263,7 @@ if (!props.preview) {
+ 												parseHTML: (element) => {
+ 											const node = element.cloneNode(false) as HTMLElement;
+ 											node.style.removeProperty("color");
++											node.style.removeProperty("font-size");
+ 											return node.getAttribute("style") || null;
+ 										},
+ 												renderHTML: (attributes) => (attributes.style ? { style: attributes.style } : {}),
+@@ -276,6 +277,7 @@ if (!props.preview) {
+ 							types: ["textStyle"],
+ 						}),
+ 						FontFamily,
++						FontSize,
+ 						FontFamilyPasteRule,
+ 						Underline,
+ 						// keeps the selection visible when focus moves to menu controls
+diff --git a/frontend/src/utils/blockController.ts b/frontend/src/utils/blockController.ts
+index d38a19a..9bb74bb 100644
+--- a/frontend/src/utils/blockController.ts
++++ b/frontend/src/utils/blockController.ts
+@@ -203,6 +203,11 @@ const blockController = {
+ 	getParentBlock: () => {
+ 		return canvasStore.activeCanvas?.selectedBlocks[0]?.getParentBlock();
+ 	},
++	getTextSelectionEditor: () => {
++		if (blockController.getSelectedBlocks().length !== 1) return null;
++		const editor = blockController.getFirstSelectedBlock()?.getEditor();
++		return editor?.isEditable && !editor.state.selection.empty ? editor : null;
++	},
+ 	setTextColor: (color: string | null) => {
+ 		canvasStore.activeCanvas?.selectedBlocks.forEach((block) => {
+ 			block.setTextColor(color);
+diff --git a/frontend/src/utils/cssUtils.ts b/frontend/src/utils/cssUtils.ts
+index 88ae47f..4d51116 100644
+--- a/frontend/src/utils/cssUtils.ts
++++ b/frontend/src/utils/cssUtils.ts
+@@ -410,5 +410,6 @@ export {
+ 	removeDefaultUnit,
+ 	setSpacing,
+ 	shortenNumber,
++	splitCssValueList,
+ 	toUnitOf,
+ };

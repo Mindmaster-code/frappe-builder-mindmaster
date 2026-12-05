@@ -1,0 +1,47 @@
+diff --git a/builder/html_preview_image.py b/builder/html_preview_image.py
+index 515ce5d..0e85031 100644
+--- a/builder/html_preview_image.py
++++ b/builder/html_preview_image.py
+@@ -20,7 +20,32 @@ def render(html: str, width: int = 1280, height: int = 720) -> bytes:
+ 	except ImportError:
+ 		return render_via_service(html)
+ 
+-	return capture_screenshot("webp", html=html, width=width, height=height)
++	try:
++		return capture_screenshot("webp", html=html, width=width, height=height)
++	finally:
++		if getattr(frappe.local, "job", None):
++			try:
++				from frappe.utils.pdf_generator.chrome_pdf_generator import ChromePDFGenerator
++			except ImportError:
++				from frappe.utils.chromium import ChromiumManager as ChromePDFGenerator
++
++			close_job_chromium(ChromePDFGenerator._instance)
++
++
++def close_job_chromium(generator):
++	# RQ forks a child for each job. Its Chromium would outlive the child.
++	proc = generator and generator._chromium_process
++	if not proc or proc.poll() is not None or generator._browsers:
++		return
++	try:
++		generator._close_browser()
++		proc.wait(timeout=10)
++	except Exception:
++		try:
++			proc.kill()
++			proc.wait(timeout=5)
++		except Exception:
++			frappe.log_error("Builder: Chromium da prévia não fechou")
+ 
+ 
+ def render_full_page(html: str, width: int = 1280, height: int = 900, max_height: int = 8000) -> bytes:
+@@ -57,6 +82,8 @@ def render_full_page(html: str, width: int = 1280, height: int = 900, max_height
+ 			safe_execute(page and page.close)
+ 			safe_execute(session and session.disconnect)
+ 			generator.remove_browser(browser_id)
++			if getattr(frappe.local, "job", None):
++				close_job_chromium(generator)
+ 	except Exception:
+ 		# same recovery as frappe.utils.preview.capture_screenshot: reset only a dead local Chrome
+ 		proc = generator._chromium_process

@@ -1,0 +1,182 @@
+# Micro-cache na frente do Frappe Builder do kit. Gerado pelo instalar.sh a partir do .modelo.
+# Instalar em /etc/nginx/conf.d/frappe-builder.conf. O HTTPS (Cloudflare Tunnel, Caddy ou certbot)
+# aponta para 127.0.0.1:{{PORTA_NGINX}}; o Frappe fica em 127.0.0.1:{{PORTA_WEB}} e o socket.io em {{PORTA_SOCKETIO}}.
+#
+# Regras:
+# - Só guarda o que o próprio Frappe já guardou (X-From-Cache: True). Página com script de dados,
+#   rota dinâmica ou em teste A/B continua fresca a cada acesso.
+# - Sessão logada, pedido com token, método que não é GET/HEAD e rotas do editor e da API passam
+#   direto, sem cache e sem limite.
+# - Query só com parâmetro de rastreio (utm_*, fbclid...) usa a chave da URL limpa, e o Frappe
+#   recebe a URL limpa.
+# - Query com outro parâmetro não é guardada e passa por um limite global (2 req/s, fila de 40):
+#   parâmetro aleatório não ocupa todos os workers.
+# - Se o Frappe cair ou demorar, a última cópia guardada é servida (ela some depois de 30 min sem acesso).
+# - Publicar ou iniciar teste A/B limpa as páginas deste cache: o serviço frappe-builder-cache-purga
+#   segue este access log. Sem ele, o público veria a versão anterior por até 60 s, e um teste A/B
+#   iniciado numa página já guardada continuaria servindo a cópia antiga.
+# - Sem proxy_cache_lock: com resposta que nunca é guardada, ele enfileira os acessos um a um.
+upstream mm_frappe {
+    server 127.0.0.1:{{PORTA_WEB}};
+}
+
+# inactive=30m: a cópia some depois de 30 min sem acesso. Com tráfego ela segura uma queda do Frappe
+# por quanto tempo for; sem tráfego, o primeiro visitante nunca recebe cópia com mais de 30 min.
+proxy_cache_path /var/cache/nginx/frappe levels=1:2 keys_zone=mm_frappe:20m max_size=1g inactive=30m use_temp_path=off;
+
+limit_req_zone $server_port zone=mm_outros:1m rate=2r/s;
+
+map $cookie_sid $mm_logado {
+    default 1;
+    ""      0;
+    "Guest" 0;
+}
+
+# Cliente com token (scripts, API) fala como usuário: nunca recebe a página de visitante.
+map $http_authorization $mm_token {
+    ""      0;
+    default 1;
+}
+
+map $request_method $mm_metodo_ok {
+    GET     1;
+    HEAD    1;
+    default 0;
+}
+
+map $uri $mm_rota_viva {
+    default 0;
+    "~^/(api|app|desk|builder|login|logout|update-password|printview|print|me|socket\.io|private)(/|$)" 1;
+}
+
+map "$mm_logado$mm_token$mm_metodo_ok$mm_rota_viva" $mm_direto {
+    "0010"  0;
+    default 1;
+}
+
+# Parâmetros de rastreio: não mudam o HTML no servidor.
+map $args $mm_args_classe {
+    ""      limpa;
+    "~^(?:(?:utm_[A-Za-z0-9_]+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|ttclid|twclid|yclid|li_fat_id|_gl|_ga|mc_cid|mc_eid|srsltid|igshid|_hsenc|_hsmi|mkt_tok|epik|rdt_cid|ScCid|_kx)(?:=[^&]*)?(?:&|$))+$" rastreio;
+    default outros;
+}
+
+map $mm_args_classe $mm_outros {
+    outros  1;
+    default 0;
+}
+
+map $request_uri $mm_caminho {
+    "~^(?<mm_p>[^?]*)" $mm_p;
+}
+
+map $upstream_http_x_from_cache $mm_nao_guardar {
+    "True"  0;
+    default 1;
+}
+
+map $http_upgrade $mm_conexao {
+    default upgrade;
+    ""      close;
+}
+
+log_format mm_frappe '$time_iso8601 $http_cf_connecting_ip "$request_method $host$uri" args=$mm_args_classe '
+                     '$status $body_bytes_sent rt=$request_time ut=$upstream_response_time '
+                     'cache=$upstream_cache_status "$http_user_agent"';
+
+server {
+    listen 127.0.0.1:{{PORTA_NGINX}};
+    server_name _;
+    server_tokens off;
+    gzip off;
+    client_max_body_size 0;
+    proxy_redirect off;
+    access_log /var/log/nginx/frappe-builder.access.log mm_frappe;
+    error_log /var/log/nginx/frappe-builder.error.log warn;
+
+    # Socket.io do editor (tempo real): direto no processo socketio do bench.
+    location /socket.io/ {
+        proxy_pass http://127.0.0.1:{{PORTA_SOCKETIO}};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $mm_conexao;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Frappe-Site-Name $http_host;
+        proxy_read_timeout 3600s;
+    }
+
+    # Página pública de visitante: cache curto, cópia velha quando o Frappe falha.
+    location / {
+        error_page 418 = @direto;
+        error_page 419 = @outros;
+        if ($mm_direto) { return 418; }
+        if ($mm_outros) { return 419; }
+
+        proxy_pass http://mm_frappe$mm_caminho;
+        proxy_set_header Host $http_host;
+        proxy_set_header Cookie "";
+        proxy_set_header Cache-Control "";
+        proxy_set_header Pragma "";
+        proxy_set_header Accept-Language "pt-BR,pt;q=0.9";
+        # Teste A/B (app mm_builder): só o cookie do teste chega ao Frappe, como header.
+        # A resposta de página em teste sai com X-From-Cache: False e não é guardada aqui.
+        proxy_set_header X-MM-AB $cookie_mm_ab;
+
+        proxy_cache mm_frappe;
+        proxy_cache_key "$http_host$uri";
+        proxy_cache_valid 200 301 302 60s;
+        proxy_cache_valid 404 10s;
+        proxy_ignore_headers Cache-Control Expires Set-Cookie Vary X-Accel-Expires;
+        proxy_hide_header Set-Cookie;
+        proxy_no_cache $mm_nao_guardar;
+        proxy_cache_use_stale updating error timeout invalid_header http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 30s;
+        proxy_buffer_size 32k;
+        proxy_buffers 16 32k;
+        add_header X-MM-Cache $upstream_cache_status always;
+    }
+
+    # Estáticos: respeitam o Cache-Control do Frappe; a chave inclui a query (?v=).
+    location ~ ^/(assets|files|builder_assets)/ {
+        error_page 418 = @direto;
+        if ($mm_metodo_ok = 0) { return 418; }
+
+        proxy_pass http://mm_frappe;
+        proxy_set_header Host $http_host;
+        proxy_cache mm_frappe;
+        proxy_cache_key "$http_host$request_uri";
+        proxy_cache_valid 200 10m;
+        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 60s;
+        add_header X-MM-Cache $upstream_cache_status always;
+    }
+
+    # Editor, API, sessão logada e escrita: passa direto, como antes do nginx.
+    location @direto {
+        proxy_pass http://mm_frappe;
+        proxy_set_header Host $http_host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $mm_conexao;
+        proxy_buffering off;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        add_header X-MM-Cache DIRETO always;
+    }
+
+    # Query com parâmetro que não é rastreio: sem cache e com limite global.
+    location @outros {
+        limit_req zone=mm_outros burst=40;
+        # O aviso do limite grava a query inteira no error.log; o access.log já registra a classe.
+        limit_req_log_level notice;
+        proxy_pass http://mm_frappe;
+        proxy_set_header Host $http_host;
+        proxy_read_timeout 120s;
+        add_header X-MM-Cache LIMITADO always;
+    }
+}

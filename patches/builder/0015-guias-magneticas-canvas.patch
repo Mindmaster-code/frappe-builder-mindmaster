@@ -1,0 +1,279 @@
+diff --git a/frontend/src/components/BlockSnapGuides.vue b/frontend/src/components/BlockSnapGuides.vue
+index 5b1dd72..7930952 100644
+--- a/frontend/src/components/BlockSnapGuides.vue
++++ b/frontend/src/components/BlockSnapGuides.vue
+@@ -1,20 +1,28 @@
+ <template>
+-	<div>
++	<div class="pointer-events-none fixed inset-0 z-10" :style="frameStyle" aria-hidden="true">
+ 		<div
+-			class="x fixed bottom-0 top-0 z-10 w-[1px] bg-pink-600"
++			class="x absolute bottom-0 top-0 w-px bg-pink-600"
+ 			v-if="canvasStore.guides.showX"
+ 			:style="{
+-				left: canvasStore.guides.x + 'px',
++				left: canvasStore.guides.x - (canvasStore.guides.frame?.left ?? 0) + 'px',
+ 			}"></div>
+ 		<div
+-			class="y fixed left-0 right-0 z-10 h-[1px] bg-pink-600"
++			class="y absolute left-0 right-0 h-px bg-pink-600"
+ 			v-if="canvasStore.guides.showY"
+ 			:style="{
+-				top: canvasStore.guides.y + 'px',
++				top: canvasStore.guides.y - (canvasStore.guides.frame?.top ?? 0) + 'px',
+ 			}"></div>
+ 	</div>
+ </template>
+ <script setup lang="ts">
+ import useCanvasStore from "@/stores/canvasStore";
++import { computed } from "vue";
++
+ const canvasStore = useCanvasStore();
++const frameStyle = computed(() => {
++	const frame = canvasStore.guides.frame;
++	return frame
++		? { left: frame.left + "px", top: frame.top + "px", width: frame.width + "px", height: frame.height + "px" }
++		: undefined;
++});
+ </script>
+diff --git a/frontend/src/stores/canvasStore.ts b/frontend/src/stores/canvasStore.ts
+index 46b9232..cb2220e 100644
+--- a/frontend/src/stores/canvasStore.ts
++++ b/frontend/src/stores/canvasStore.ts
+@@ -23,6 +23,7 @@ const useCanvasStore = defineStore("canvasStore", {
+ 			showY: false,
+ 			x: 0,
+ 			y: 0,
++			frame: null as DOMRect | null,
+ 		},
+ 		isDragging: false,
+ 		isDropping: false,
+diff --git a/frontend/src/utils/blockPosition.ts b/frontend/src/utils/blockPosition.ts
+index a650fbe..d037390 100644
+--- a/frontend/src/utils/blockPosition.ts
++++ b/frontend/src/utils/blockPosition.ts
+@@ -116,7 +116,7 @@ class BlockPosition {
+ 	// A drop switches to the existing Free (absolute) mode, using the containing
+ 	// block chosen by the editor. Probe its origin after removing the source from
+ 	// layout so flex/grid alignment and auto margins cannot jump on mouseup.
+-	placeFree(dx = 0, dy = 0) {
++	placeFree(dx = 0, dy = 0, align?: (bounds: DOMRect) => { x?: number; y?: number }) {
+ 		const scale = useCanvasStore().activeCanvas?.canvasProps?.scale || 1;
+ 		if (this.block.getStyle("position") === "absolute") {
+ 			const container =
+@@ -177,9 +177,11 @@ class BlockPosition {
+ 				}
+ 				// Changing auto sizes can also move the edge of a rotated block.
+ 				const after = target.getBoundingClientRect();
++				// A reference in the flow can move when the dragged block becomes absolute.
++				const alignment = align?.(after);
+ 				const correction = toLocalDelta(
+-					(before.left + dx - after.left) / scale,
+-					(before.top + dy - after.top) / scale,
++					(alignment?.x ?? before.left + dx - after.left) / scale,
++					(alignment?.y ?? before.top + dy - after.top) / scale,
+ 					rotation,
+ 				);
+ 				left = `${Math.round(parseFloat(left) + correction.x)}px`;
+diff --git a/frontend/src/utils/freePositionGuides.ts b/frontend/src/utils/freePositionGuides.ts
+new file mode 100644
+index 0000000..ff8cd88
+--- /dev/null
++++ b/frontend/src/utils/freePositionGuides.ts
+@@ -0,0 +1,81 @@
++const SNAP_DISTANCE = 6;
++const BLOCK_SELECTOR = ".__builder_component__";
++const ANCHORS = [0, 0.5, 1] as const;
++
++type Axis = "x" | "y";
++type Anchor = (typeof ANCHORS)[number];
++type Reference = { element: Element; bounds: DOMRect; container: boolean };
++type Match = { element: Element; from: Anchor; to: Anchor; coordinate: number; offset: number };
++type Alignment = { x: Match | undefined; y: Match | undefined };
++
++function coordinate(bounds: DOMRect, axis: Axis, anchor: Anchor) {
++	return axis === "x" ? bounds.left + bounds.width * anchor : bounds.top + bounds.height * anchor;
++}
++
++function visibleArea(frame: Element, bounds: DOMRect) {
++	const scroller = frame.closest("[data-canvas-scroller]")?.getBoundingClientRect();
++	const clip = scroller && scroller.width > 0 && scroller.height > 0 ? scroller : null;
++	const left = Math.max(0, bounds.left, clip?.left ?? 0);
++	const top = Math.max(0, bounds.top, clip?.top ?? 0);
++	const right = Math.min(window.innerWidth, bounds.right, clip?.right ?? window.innerWidth);
++	const bottom = Math.min(window.innerHeight, bounds.bottom, clip?.bottom ?? window.innerHeight);
++	return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
++}
++
++export function captureFreePositionGuides(source: Element) {
++	const frame = source.closest(".canvas");
++	if (!frame) return;
++	const frameBounds = frame.getBoundingClientRect();
++	const area = visibleArea(frame, frameBounds);
++	const initial = source.getBoundingClientRect();
++	const references: Reference[] = [{ element: frame, bounds: frameBounds, container: true }];
++	let parent = source.parentElement?.closest(BLOCK_SELECTOR);
++	while (parent && getComputedStyle(parent).display === "contents") {
++		parent = parent.parentElement?.closest(BLOCK_SELECTOR);
++	}
++	if (parent && frame.contains(parent)) {
++		references.unshift({ element: parent, bounds: parent.getBoundingClientRect(), container: true });
++	}
++
++	for (const element of frame.querySelectorAll(BLOCK_SELECTOR)) {
++		if (element.contains(source) || source.contains(element)) continue;
++		const bounds = element.getBoundingClientRect();
++		if (!bounds.width || !bounds.height || bounds.right <= area.left || bounds.left >= area.right) continue;
++		if (bounds.bottom <= area.top || bounds.top >= area.bottom || getComputedStyle(element).visibility !== "visible") {
++			continue;
++		}
++		references.push({ element, bounds, container: false });
++	}
++
++	// Measure in screen pixels so the snap distance stays the same at any zoom.
++	function closest(axis: Axis, delta: number) {
++		let match: Match | undefined;
++		let distance = SNAP_DISTANCE;
++		for (const reference of references) {
++			for (const from of ANCHORS) {
++				const moved = coordinate(initial, axis, from) + delta;
++				for (const to of ANCHORS) {
++					if (from !== to && (reference.container || from === 0.5 || to === 0.5)) continue;
++					const position = coordinate(reference.bounds, axis, to);
++					const offset = position - moved;
++					if (Math.abs(offset) >= distance) continue;
++					match = { element: reference.element, from, to, coordinate: position, offset };
++					distance = Math.abs(offset);
++				}
++			}
++		}
++		return match;
++	}
++
++	return { area, snap: (dx: number, dy: number): Alignment => ({ x: closest("x", dx), y: closest("y", dy) }) };
++}
++
++export function getAlignmentCorrection(bounds: DOMRect, alignment: Alignment) {
++	function correction(axis: Axis) {
++		const match = alignment[axis];
++		if (!match?.element.isConnected) return;
++		const reference = match.element.getBoundingClientRect();
++		return coordinate(reference, axis, match.to) - coordinate(bounds, axis, match.from);
++	}
++	return { x: correction("x"), y: correction("y") };
++}
+diff --git a/frontend/src/utils/useFreePositionDrag.ts b/frontend/src/utils/useFreePositionDrag.ts
+index 84cfcba..1c272da 100644
+--- a/frontend/src/utils/useFreePositionDrag.ts
++++ b/frontend/src/utils/useFreePositionDrag.ts
+@@ -2,6 +2,7 @@ import type Block from "@/block";
+ import useCanvasStore from "@/stores/canvasStore";
+ import BlockPosition, { findBlockElement } from "@/utils/blockPosition";
+ import { setDragCursor, startDrag } from "@/utils/cursor";
++import { captureFreePositionGuides, getAlignmentCorrection } from "@/utils/freePositionGuides";
+ import { getElementRotation, toLocalDelta } from "@/utils/rotation";
+ 
+ const DRAG_THRESHOLD = 4;
+@@ -14,14 +15,7 @@ export function startFreePositionDrag(
+ ) {
+ 	const store = useCanvasStore();
+ 	const canvas = store.activeCanvas;
+-	if (
+-		event.button !== 0 ||
+-		event.shiftKey ||
+-		event.altKey ||
+-		event.ctrlKey ||
+-		!canvas ||
+-		!block.getParentBlock()
+-	) {
++	if (event.button !== 0 || event.shiftKey || event.ctrlKey || !canvas || !block.getParentBlock()) {
+ 		return;
+ 	}
+ 	if (store.isDragging || store.isMarqueeActive || canvas.canvasProps.panning || canvas.canvasProps.scaling) {
+@@ -41,6 +35,8 @@ export function startFreePositionDrag(
+ 	let rotation = getElementRotation(target);
+ 	let started = false;
+ 	let preview: string | undefined;
++	let alignment: ReturnType<typeof captureFreePositionGuides>;
++	let lastMove = event;
+ 
+ 	const getTarget = () => {
+ 		if (target.isConnected) return target;
+@@ -55,27 +51,56 @@ export function startFreePositionDrag(
+ 		return target;
+ 	};
+ 
++	const movement = (move: MouseEvent, ignoreSnap = move.altKey) => {
++		const dx = move.clientX - clientX;
++		const dy = move.clientY - clientY;
++		const match = ignoreSnap ? undefined : alignment?.snap(dx, dy);
++		return { dx: dx + (match?.x?.offset ?? 0), dy: dy + (match?.y?.offset ?? 0), match };
++	};
++
++	function renderPreview(move: MouseEvent, ignoreSnap = move.altKey) {
++		const current = getTarget();
++		if (!current) return;
++		const { dx, dy, match } = movement(move, ignoreSnap);
++		const { guides } = store;
++		guides.showX = match?.x !== undefined;
++		guides.showY = match?.y !== undefined;
++		if (match?.x) guides.x = match.x.coordinate;
++		if (match?.y) guides.y = match.y.coordinate;
++
++		// Keep the block in its original flow until release.
++		const { x, y } = toLocalDelta(dx / scale, dy / scale, rotation);
++		const suffix = transform === "none" ? "" : ` ${transform}`;
++		current.style.transform = `translate(${x}px, ${y}px)${suffix}`;
++		preview = current.style.transform;
++	}
++
++	function toggleSnap(key: KeyboardEvent) {
++		if (key.key === "Alt") renderPreview(lastMove, key.altKey);
++	}
++
+ 	startDrag({
+ 		onMove(move) {
+-			const dx = move.clientX - clientX;
+-			const dy = move.clientY - clientY;
+ 			if (!started) {
+-				if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG_THRESHOLD) return;
++				if (Math.max(Math.abs(move.clientX - clientX), Math.abs(move.clientY - clientY)) < DRAG_THRESHOLD) return;
++				const current = getTarget();
++				if (!current) return;
++				alignment = captureFreePositionGuides(current);
++				store.guides.frame = alignment?.area ?? null;
+ 				started = true;
+ 				store.isDragging = true;
+ 				setDragCursor("grabbing");
++				document.addEventListener("keydown", toggleSnap);
++				document.addEventListener("keyup", toggleSnap);
+ 			}
+-			const current = getTarget();
+-			if (!current) return;
+-			// Move only the rendered element until release. Its space stays in the
+-			// layout while dragging, and Escape does not write anything to history.
+-			const { x, y } = toLocalDelta(dx / scale, dy / scale, rotation);
+-			const suffix = transform === "none" ? "" : ` ${transform}`;
+-			current.style.transform = `translate(${x}px, ${y}px)${suffix}`;
+-			preview = current.style.transform;
++			lastMove = move;
++			renderPreview(move);
+ 		},
+ 		onEnd(up) {
+ 			if (!started) return;
++			document.removeEventListener("keydown", toggleSnap);
++			document.removeEventListener("keyup", toggleSnap);
++			Object.assign(store.guides, { showX: false, showY: false, frame: null });
+ 			const current = getTarget();
+ 			if (current && current.style.transform === preview) current.style.transform = original;
+ 			store.isDragging = false;
+@@ -88,7 +113,8 @@ export function startFreePositionDrag(
+ 			document.addEventListener("click", suppressClick, { capture: true, once: true });
+ 			setTimeout(() => document.removeEventListener("click", suppressClick, true), 0);
+ 			canvas.setActiveBreakpoint(breakpoint);
+-			new BlockPosition(block, current).placeFree(up.clientX - clientX, up.clientY - clientY);
++			const { dx, dy, match } = movement(up);
++			new BlockPosition(block, current).placeFree(dx, dy, match && ((bounds) => getAlignmentCorrection(bounds, match)));
+ 			store.selectBlock(block, null, false);
+ 		},
+ 	});

@@ -1,0 +1,85 @@
+diff --git a/builder/builder/doctype/builder_page/builder_page.py b/builder/builder/doctype/builder_page/builder_page.py
+index f6998fe..033a2e6 100644
+--- a/builder/builder/doctype/builder_page/builder_page.py
++++ b/builder/builder/doctype/builder_page/builder_page.py
+@@ -574,7 +574,7 @@ class BuilderPage(WebsiteGenerator):
+ 		if context.preview and self.draft_blocks:
+ 			blocks = self.draft_blocks
+ 
+-		content, style, fonts, has_dual_mode_image = get_block_html(blocks)
++		content, style, fonts, has_dual_mode_image = get_block_html(blocks, page_context=context)
+ 
+ 		# Propagate the root block's background to html/body. Otherwise a full-bleed
+ 		# (e.g. all-black) page paints only its root <div>, and everything the div
+@@ -848,7 +848,7 @@ def get_root_background(blocks: str | list) -> str | None:
+ 	return styles.get("background") or styles.get("backgroundImage") or styles.get("backgroundColor") or None
+ 
+ 
+-def get_block_html(blocks: str | list) -> tuple[str, str, dict, bool]:
++def get_block_html(blocks: str | list, *, page_context: dict | None = None) -> tuple[str, str, dict, bool]:
+ 	"""
+ 	Main entry point for converting blocks to HTML.
+ 
+@@ -873,6 +873,7 @@ def get_block_html(blocks: str | list) -> tuple[str, str, dict, bool]:
+ 		"style_tag": style_tag,
+ 		"font_map": font_map,
+ 		"has_dual_mode_image": False,
++		"has_imported_styles": False,
+ 		"standard_props_stack": {},  # prop_name -> list of prop_info
+ 		"global_script_tag": soup.new_tag("script"),
+ 		"used_block_scripts": set(),
+@@ -895,6 +896,9 @@ def get_block_html(blocks: str | list) -> tuple[str, str, dict, bool]:
+ 
+ 		html_parts.append(html)
+ 
++	if page_context is not None:
++		page_context["has_imported_styles"] = shared_state["has_imported_styles"]
++
+ 	return (
+ 		"".join(html_parts),
+ 		str(style_tag),
+@@ -1202,6 +1206,15 @@ def add_inner_html_content(tag: bs.Tag, block: dict, state: dict, ancestor_font:
+ 		if not isinstance(inner_content, (str, bytes)):
+ 			inner_content = str(inner_content)
+ 		inner_soup = bs.BeautifulSoup(inner_content, "html.parser")
++		imported_styles = inner_soup.find_all("style", attrs={"data-mm-imported-style": True})
++		if not imported_styles and block.get("blockName") == "CSS da página":
++			imported_styles = inner_soup.find_all("style")
++		for stylesheet in imported_styles:
++			if stylesheet.string:
++				# Keep the source cascade inside this layer. The Builder's native
++				# declarations can then take priority even over scoped ID selectors.
++				stylesheet.string = f"@layer mm-builder-imports {{\n{stylesheet.string}\n}}"
++				state["has_imported_styles"] = True
+ 		set_fonts_from_html(inner_soup, state["font_map"])
+ 		set_italics_from_html(inner_soup, state["font_map"], ancestor_font)
+ 		if inner_soup.contents:
+diff --git a/builder/templates/generators/webpage.html b/builder/templates/generators/webpage.html
+index 5238fb1..8856c73 100644
+--- a/builder/templates/generators/webpage.html
++++ b/builder/templates/generators/webpage.html
+@@ -22,8 +22,16 @@
+ 	<link rel="icon" href="{{ favicon_light or favicon or '/assets/builder/images/frappe_black.png' }}"  media="(prefers-color-scheme: light)"/>
+ 	<link rel="icon" href="{{ favicon_dark or favicon or '/assets/builder/images/frappe_white.png' }}"  media="(prefers-color-scheme: dark)"/>
+ 	{% block meta_block %}{% include "templates/includes/meta_block.html" %}{% endblock %}
++	{% if has_imported_styles %}
++	<style>
++	@layer mm-builder-defaults, mm-builder-imports;
++	@import url("/assets/builder/reset.css?v=7") layer(mm-builder-defaults) screen;
++	</style>
++	{% else %}
+ 	<link rel="stylesheet" href="/assets/builder/reset.css?v=7" media="screen">
++	{% endif %}
+ 	<style>
++	{% if has_imported_styles %}@layer mm-builder-defaults { {% endif %}
+ 	:root { color-scheme: light dark }
+ 	:root { background: white; color: black }
+ 	:root[data-prefers-color-scheme="light"], :root[data-theme="light"] { color-scheme: light }
+@@ -36,6 +44,7 @@
+ 	:root:has(a[data-scroll-behavior="instant"]:is(:hover, :focus-visible)), :root:has(a[data-scroll-behavior="instant"]:is(:hover, :focus-visible)) * { scroll-behavior: auto }
+ 	@media (prefers-color-scheme: dark) { :root:not([data-prefers-color-scheme="light"]):not([data-theme="light"]) { --builder-image-dim: brightness(0.85) contrast(1.05) } }
+ 	:root[data-prefers-color-scheme="dark"], :root[data-theme="dark"] { --builder-image-dim: brightness(0.85) contrast(1.05) }
++	{% if has_imported_styles %}}{% endif %}
+ 	</style>
+ 	<link rel="preconnect" href="https://fonts.googleapis.com">
+ 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

@@ -1,0 +1,958 @@
+diff --git a/frontend/src/block.ts b/frontend/src/block.ts
+index 8dcae34..68a11a4 100644
+--- a/frontend/src/block.ts
++++ b/frontend/src/block.ts
+@@ -7,7 +7,7 @@ import {
+ 	syncBlockWithComponent,
+ } from "@/utils/block/componentInstance";
+ import { findBlockInTree, resetBlock } from "@/utils/block/tree";
+-import BlockPosition from "@/utils/blockPosition";
++import BlockPosition, { findBlockElement } from "@/utils/blockPosition";
+ import type { SpacingType } from "@/utils/cssUtils";
+ import {
+ 	addPxToNumber,
+@@ -407,6 +407,13 @@ class Block implements BlockOptions {
+ 	isText() {
+ 		return TEXT_ELEMENTS.has(this.getElement() as string);
+ 	}
++	ensureTextBox(element?: Element) {
++		if (!this.isText()) return;
++		const target = element ?? findBlockElement(this);
++		if (target instanceof HTMLElement && getComputedStyle(target).display === "inline") {
++			this.setStyle("display", "inline-block");
++		}
++	}
+ 	isContainer() {
+ 		return CONTAINER_ELEMENTS.has(this.getElement() as string);
+ 	}
+@@ -623,18 +630,19 @@ class Block implements BlockOptions {
+ 		}
+ 		let top = getNumberFromPx(this.getStyle("top")) || 0;
+ 		let left = getNumberFromPx(this.getStyle("left")) || 0;
++		const position = new BlockPosition(this, null);
+ 		if (direction === "up") {
+ 			top -= 10;
+-			this.setStyle("top", addPxToNumber(top));
++			position.apply({ top: addPxToNumber(top) });
+ 		} else if (direction === "down") {
+ 			top += 10;
+-			this.setStyle("top", addPxToNumber(top));
++			position.apply({ top: addPxToNumber(top) });
+ 		} else if (direction === "left") {
+ 			left -= 10;
+-			this.setStyle("left", addPxToNumber(left));
++			position.apply({ left: addPxToNumber(left) });
+ 		} else if (direction === "right") {
+ 			left += 10;
+-			this.setStyle("left", addPxToNumber(left));
++			position.apply({ left: addPxToNumber(left) });
+ 		}
+ 	}
+ 	addChild(child: BlockOptions, index?: number | null, select: boolean = true) {
+diff --git a/frontend/src/components/BlockEditor.vue b/frontend/src/components/BlockEditor.vue
+index cfa558f..5ce6776 100644
+--- a/frontend/src/components/BlockEditor.vue
++++ b/frontend/src/components/BlockEditor.vue
+@@ -50,6 +50,7 @@ import useCanvasStore from "@/stores/canvasStore";
+ import blockController from "@/utils/blockController";
+ import BlockPosition from "@/utils/blockPosition";
+ import { isReorderable, startBlockReorder } from "@/utils/useBlockReorder";
++import { startFreePositionDrag } from "@/utils/useFreePositionDrag";
+ import { Ref, computed, inject, nextTick, onMounted, ref, watch, watchEffect } from "vue";
+ import setGuides from "../utils/guidesTracker";
+ import trackTarget from "../utils/trackTarget";
+@@ -73,7 +74,7 @@ const showResizer = computed(() => {
+ 		!canvasStore.isDragging &&
+ 		isBlockSelected.value &&
+ 		!blockController.multipleBlocksSelected() &&
+-		!props.block.getParentBlock()?.isGrid() &&
++		(props.block.isText() || !props.block.getParentBlock()?.isGrid()) &&
+ 		!(props.block.isHTML() && !props.block.isSVG() && !props.block.isIframe())
+ 	);
+ });
+@@ -239,6 +240,10 @@ const handleClick = (ev: MouseEvent) => {
+ 		preventClick.value = false;
+ 		return;
+ 	}
++	if (ev.metaKey || ev.shiftKey) {
++		props.target.dispatchEvent(new MouseEvent("click", ev));
++		return;
++	}
+ 
+ 	if (props.block.isText() || props.block.isButton() || props.block.isLink()) {
+ 		canvasStore.editableBlock = props.block;
+@@ -287,6 +292,12 @@ const handleMove = (ev: MouseEvent) => {
+ 	// draw inside this block instead of dragging it.
+ 	if (builderStore.mode !== "select") return;
+ 
++	if (ev.metaKey) {
++		ev.stopPropagation();
++		if (!props.editable) startFreePositionDrag(ev, props.block, props.target, props.breakpoint);
++		return;
++	}
++
+ 	// In-flow blocks reorder via the pointer engine; absolutely-positioned ones
+ 	// fall through to the free-move handler below.
+ 	if (reorderable.value) {
+diff --git a/frontend/src/components/BlockPositionHandler.vue b/frontend/src/components/BlockPositionHandler.vue
+index 483bbb3..27bbbfa 100644
+--- a/frontend/src/components/BlockPositionHandler.vue
++++ b/frontend/src/components/BlockPositionHandler.vue
+@@ -45,45 +45,14 @@ import blockController from "@/utils/blockController";
+ import BlockPosition from "@/utils/blockPosition";
+ import type { Axis, Side } from "@/utils/positionPins";
+ import { POSITION_UNIT_OPTIONS } from "@/utils/unitOptions";
+-import { computed, reactive, watch } from "vue";
++import { computed, reactive } from "vue";
+ 
+-const position = computed({
+-	get() {
+-		const pos = (blockController.getStyle("position") as string) || "static";
+-		return pos;
+-	},
+-	set(value: string) {
+-		if (
+-			value === "static" &&
+-			(blockController.getCascadingStyle("position") === "static" ||
+-				!blockController.getCascadingStyle("position"))
+-		) {
+-			value = "";
+-		}
+-		blockController.setStyle("position", value);
+-		const parentBlock = blockController.getParentBlock();
+-		if (parentBlock) {
+-			parentBlock.setStyle("position", "relative");
+-		}
+-	},
+-});
++const position = computed(() => (blockController.getStyle("position") as string) || "static");
+ 
+ const setPosition = (val: string | number | boolean) => {
+-	if (typeof val === "string") {
+-		if (free.value && !["absolute", "fixed"].includes(val)) blockPosition(null).dropCentering();
+-		position.value = val;
+-	}
++	if (typeof val === "string") blockPosition().setMode(val);
+ };
+ 
+-watch(position, (value) => {
+-	if (value === "static") {
+-		blockController.setStyle("top", "");
+-		blockController.setStyle("left", "");
+-		blockController.setStyle("right", "");
+-		blockController.setStyle("bottom", "");
+-	}
+-});
+-
+ const showHandler = computed(() => {
+ 	return ["absolute", "fixed", "sticky"].includes(position.value);
+ });
+diff --git a/frontend/src/components/BlockProperties.vue b/frontend/src/components/BlockProperties.vue
+index 38f5aac..26300d8 100644
+--- a/frontend/src/components/BlockProperties.vue
++++ b/frontend/src/components/BlockProperties.vue
+@@ -92,7 +92,7 @@ const basicLabels: Record<BasicPropertyGroup, string> = {
+ 	link: __("Link"),
+ 	alignment: __("Alinhamento"),
+ 	background: __("Fundo"),
+-	size: __("Tamanho"),
++	size: __("Tamanho e rotação"),
+ 	appearance: __("Aparência"),
+ };
+ 
+diff --git a/frontend/src/components/BlockPropertySections/DimensionSection.ts b/frontend/src/components/BlockPropertySections/DimensionSection.ts
+index 2d28839..a87017f 100644
+--- a/frontend/src/components/BlockPropertySections/DimensionSection.ts
++++ b/frontend/src/components/BlockPropertySections/DimensionSection.ts
+@@ -1,18 +1,16 @@
+ import DimensionInput from "@/components/DimensionInput.vue";
++import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue";
+ import blockController from "@/utils/blockController";
+ import { __ } from "@/translation";
++import { ROTATION_UNIT_OPTIONS } from "@/utils/unitOptions";
+ 
+ const hasEditableSize = () =>
+-	blockController
+-		.getSelectedBlocks()
+-		.every(
+-			(block) => !block.isRoot() && (block.isContainer() || block.isImage() || block.extendedFromComponent),
+-		);
++	blockController.getSelectedBlocks().every((block) => !block.isRoot());
+ 
+ const dimensionSectionProperties = [
+ 	{
+ 		component: DimensionInput,
+-		searchKeyWords: "Width",
++		searchKeyWords: "Width, Largura",
+ 		basic: { group: "size", label: __("Largura"), compact: true, when: hasEditableSize },
+ 		getProps: () => {
+ 			return {
+@@ -52,7 +50,7 @@ const dimensionSectionProperties = [
+ 	},
+ 	{
+ 		component: DimensionInput,
+-		searchKeyWords: "Height",
++		searchKeyWords: "Height, Altura",
+ 		basic: { group: "size", label: __("Altura"), compact: true, when: hasEditableSize },
+ 		getProps: () => {
+ 			return {
+@@ -81,6 +79,26 @@ const dimensionSectionProperties = [
+ 			};
+ 		},
+ 	},
++	{
++		component: StylePropertyControl,
++		basic: { group: "size", label: __("Rotação"), compact: true },
++		getProps: () => ({
++			label: __("Rotation"),
++			propertyKey: "rotate",
++			enableSlider: true,
++			unitOptions: ROTATION_UNIT_OPTIONS,
++			minValue: -360,
++			maxValue: 360,
++			defaultValue: 0,
++			setModelValue: (value: StyleValue) => {
++				const block = blockController.getFirstSelectedBlock();
++				if (value && value !== "none") block?.ensureTextBox();
++				block?.setStyle("rotate", value);
++			},
++		}),
++		searchKeyWords: "Rotation, Rotate, Angle, Degrees, Rotação, Girar, Ângulo",
++		condition: () => !blockController.multipleBlocksSelected() && hasEditableSize(),
++	},
+ ];
+ 
+ export default {
+diff --git a/frontend/src/components/BlockPropertySections/StyleSection.ts b/frontend/src/components/BlockPropertySections/StyleSection.ts
+index 909c7c0..dc65eb0 100644
+--- a/frontend/src/components/BlockPropertySections/StyleSection.ts
++++ b/frontend/src/components/BlockPropertySections/StyleSection.ts
+@@ -8,7 +8,7 @@ import { __ } from "@/translation";
+ import blockController from "@/utils/blockController";
+ import { cssUrl } from "@/utils/helpers";
+ import { getOptimizeButtonText, optimizeImage, shouldShowOptimizeButton } from "@/utils/imageUtils";
+-import { BORDER_UNIT_OPTIONS, RADIUS_UNIT_OPTIONS, ROTATION_UNIT_OPTIONS } from "@/utils/unitOptions";
++import { BORDER_UNIT_OPTIONS, RADIUS_UNIT_OPTIONS } from "@/utils/unitOptions";
+ import { Button } from "frappe-ui";
+ import { computed } from "vue";
+ 
+@@ -324,22 +324,6 @@ const styleSectionProperties = [
+ 		},
+ 		searchKeyWords: "Cursor, Pointer, Move, Text, Crosshair, NotAllowed, Not Allowed",
+ 	},
+-	{
+-		component: StylePropertyControl,
+-		getProps: () => {
+-			return {
+-				label: __("Rotation"),
+-				propertyKey: "rotate",
+-				enableSlider: true,
+-				unitOptions: ROTATION_UNIT_OPTIONS,
+-				minValue: -360,
+-				maxValue: 360,
+-				defaultValue: 0,
+-			};
+-		},
+-		searchKeyWords: "Rotation, Rotate, Angle, Degrees",
+-		condition: () => !blockController.multipleBlocksSelected() && !blockController.isRoot(),
+-	},
+ ];
+ 
+ export default {
+diff --git a/frontend/src/components/BoxResizer.vue b/frontend/src/components/BoxResizer.vue
+index 61859fc..e2d5bd8 100644
+--- a/frontend/src/components/BoxResizer.vue
++++ b/frontend/src/components/BoxResizer.vue
+@@ -1,38 +1,38 @@
+ <template>
+-	<CursorTooltip v-if="resizing" :position="cursorPosition" :wide="!props.targetBlock.isText()">
+-		<template v-if="props.targetBlock.isText()">{{ fontSize }}</template>
++	<CursorTooltip v-if="resizing" :position="cursorPosition" :wide="!resizingFont">
++		<template v-if="resizingFont">{{ fontSize }}</template>
+ 		<template v-else>{{ targetWidth }} x {{ targetHeight }}</template>
+ 	</CursorTooltip>
+ 
+ 	<div
+-		class="left-handle pointer-events-auto absolute bottom-0 left-[-6px] top-0 w-3 border-none bg-transparent"
+-		:style="{ cursor: horizontalCursor }"
+-		@mousedown.stop.prevent="(ev) => handleResize(ev, resizeDirections.left)" />
+-	<div
+-		class="right-handle pointer-events-auto absolute bottom-0 right-[-6px] top-0 w-3 border-none bg-transparent"
+-		:style="{ cursor: horizontalCursor }"
+-		@mousedown.stop.prevent="(ev) => handleResize(ev, resizeDirections.right)" />
+-	<div
+-		class="top-handle pointer-events-auto absolute left-0 right-0 top-[-6px] h-3 border-none bg-transparent"
+-		:style="{ cursor: verticalCursor }"
+-		@mousedown.stop.prevent="(ev) => handleResize(ev, resizeDirections.top)" />
+-	<div
+-		class="bottom-handle pointer-events-auto absolute bottom-[-6px] left-0 right-0 h-3 border-none bg-transparent"
+-		:style="{ cursor: verticalCursor }"
+-		@mousedown.stop.prevent="(ev) => handleResize(ev, resizeDirections.bottom)" />
++		v-for="edge in edges"
++		:key="edge.name"
++		class="pointer-events-auto absolute border-none bg-transparent"
++		:class="edge.positionClass"
++		:style="{ cursor: edge.cursor.value }"
++		:title="edge.label"
++		@mousedown.stop.prevent="(ev) => handleResize(ev, edge.direction)">
++		<span
++			v-if="hasFontResize && !resizing"
++			aria-hidden="true"
++			class="pointer-events-none absolute left-1/2 top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-blue-400 bg-white"
++			:class="{ 'border-purple-400': targetBlock.isExtendedFromComponent() }" />
++	</div>
+ 	<div
+ 		v-for="corner in visibleCorners"
+ 		:key="corner.name"
+ 		class="pointer-events-auto absolute h-[10px] w-[10px] rounded-full border-2 border-blue-400 bg-white before:absolute before:-inset-2 before:content-['']"
+ 		:class="[corner.positionClass, { 'border-purple-400': targetBlock.isExtendedFromComponent() }]"
+ 		:style="{ cursor: corner.cursor.value }"
++		:title="hasFontResize ? __('Alterar tamanho da fonte') : undefined"
+ 		v-show="!resizing"
+-		@mousedown.stop.prevent="(ev) => handleResize(ev, corner)" />
++		@mousedown.stop.prevent="(ev) => handleResize(ev, corner, hasFontResize)" />
+ </template>
+ <script setup lang="ts">
+ import type Block from "@/block";
+ import { useRotatedCursors } from "@/composables/useRotatedCursors";
+ import useCanvasStore from "@/stores/canvasStore";
++import { __ } from "@/translation";
+ import { startDrag } from "@/utils/cursor";
+ import { getResizePositionDelta, toLocalDelta } from "@/utils/rotation";
+ import type { ResizeDirection } from "@/utils/rotation";
+@@ -51,6 +51,7 @@ const props = defineProps<{
+ 
+ const emit = defineEmits(["resizing"]);
+ const resizing = ref(false);
++const resizingFont = ref(false);
+ const cursorPosition = ref({ x: 0, y: 0 });
+ let guides = null as unknown as ReturnType<typeof guidesTracker>;
+ 
+@@ -66,12 +67,36 @@ const { rotation, horizontalCursor, verticalCursor, cornerCursorNWSE, cornerCurs
+ 	() => props.targetBlock,
+ );
+ 
+-const resizeDirections = {
+-	left: { horizontal: "left" },
+-	right: { horizontal: "right" },
+-	top: { vertical: "top" },
+-	bottom: { vertical: "bottom" },
+-} as const;
++const edges = [
++	{
++		name: "left",
++		direction: { horizontal: "left" },
++		positionClass: "left-handle bottom-0 left-[-6px] top-0 w-3",
++		cursor: horizontalCursor,
++		label: __("Alterar largura"),
++	},
++	{
++		name: "right",
++		direction: { horizontal: "right" },
++		positionClass: "right-handle bottom-0 right-[-6px] top-0 w-3",
++		cursor: horizontalCursor,
++		label: __("Alterar largura"),
++	},
++	{
++		name: "top",
++		direction: { vertical: "top" },
++		positionClass: "top-handle left-0 right-0 top-[-6px] h-3",
++		cursor: verticalCursor,
++		label: __("Alterar altura"),
++	},
++	{
++		name: "bottom",
++		direction: { vertical: "bottom" },
++		positionClass: "bottom-handle bottom-[-6px] left-0 right-0 h-3",
++		cursor: verticalCursor,
++		label: __("Alterar altura"),
++	},
++] as const;
+ 
+ const corners = [
+ 	{
+@@ -104,7 +129,8 @@ const corners = [
+ 	},
+ ] as const;
+ 
+-const visibleCorners = computed(() => (props.targetBlock.isText() ? corners.slice(-1) : corners));
++const hasFontResize = computed(() => props.targetBlock.isText() && !props.targetBlock.hasChildren());
++const visibleCorners = computed(() => (hasFontResize.value ? corners.slice(-1) : corners));
+ 
+ watch(resizing, () => {
+ 	if (resizing.value) {
+@@ -139,7 +165,7 @@ const fontSize = computed(() => {
+ 
+ // For the left/top side, the opposite edge is kept visually fixed by shifting top/left the same
+ // amount the block grew (only meaningful for absolute/fixed blocks, which own their position).
+-const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection) => {
++const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection, resizeFont = false) => {
+ 	const startX = ev.clientX;
+ 	const startY = ev.clientY;
+ 	const target = props.target as HTMLElement;
+@@ -149,6 +175,8 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection)
+ 	const blockStartWidth = props.targetBlock.getActiveStyleValue("width") as string;
+ 	const blockStartHeight = props.targetBlock.getActiveStyleValue("height") as string;
+ 	const startFontSize = fontSize.value || 0;
++	const startDisplay = props.targetBlock.getNativeStyle("display");
++	let firstMove = true;
+ 	// a free block moves the sides it is pinned to; a stretched axis resizes by them alone
+ 	const pinned = props.targetBlock.isMovable()
+ 		? new BlockPosition(props.targetBlock, target).startResize()
+@@ -172,6 +200,7 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection)
+ 	);
+ 
+ 	cursorPosition.value = { x: ev.clientX, y: ev.clientY };
++	resizingFont.value = resizeFont;
+ 	resizing.value = true;
+ 	if (horizontal) guides.showX();
+ 	if (vertical) guides.showY();
+@@ -184,13 +213,17 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection)
+ 			const dy = (mouseMoveEvent.clientY - startY) / canvasProps.scale;
+ 			const { x: localX, y: localY } = toLocalDelta(dx, dy, rotation.value);
+ 
+-			if (props.targetBlock.isText() && !props.targetBlock.hasChildren()) {
++			if (resizeFont) {
+ 				const fontSizeMovement = vertical
+ 					? verticalMovement(vertical, localY)
+ 					: horizontalMovement(horizontal, localX);
+ 				return setFontSize(fontSizeMovement, startFontSize);
+ 			}
+ 
++			if (firstMove) {
++				props.targetBlock.ensureTextBox(props.target);
++				firstMove = false;
++			}
+ 			// a centred block grows on both sides, so it grows twice as much to follow the pointer
+ 			let widthMovement = horizontalMovement(horizontal, localX) * (pinned?.centered.x ? 2 : 1);
+ 			let heightMovement = verticalMovement(vertical, localY) * (pinned?.centered.y ? 2 : 1);
+@@ -226,6 +259,8 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection)
+ 		},
+ 		onCancel: () => {
+ 			startStyles.forEach((value, style) => props.targetBlock.setStyle(style, value ?? null));
++			props.targetBlock.setStyle("display", startDisplay ?? null);
++			pinned?.cancel();
+ 		},
+ 		onEnd: () => {
+ 			resizing.value = false;
+diff --git a/frontend/src/components/DimensionInput.vue b/frontend/src/components/DimensionInput.vue
+index 7dc93aa..914bdc8 100644
+--- a/frontend/src/components/DimensionInput.vue
++++ b/frontend/src/components/DimensionInput.vue
+@@ -3,6 +3,7 @@
+ 		:component="Autocomplete"
+ 		:propertyKey="property"
+ 		:label="label"
++		:setModelValue="setModelValue"
+ 		:enableSlider="true"
+ 		:options="[
+ 			{
+@@ -24,10 +25,18 @@
+ import { __ } from "@/translation";
+ import Autocomplete from "@/components/Controls/Autocomplete.vue";
+ import StylePropertyControl from "@/components/Controls/StylePropertyControl.vue";
++import blockController from "@/utils/blockController";
+ import { DIMENSION_UNIT_OPTIONS } from "@/utils/unitOptions";
+ 
+-defineProps<{
+-	property: string;
++const props = defineProps<{
++	property: styleProperty;
+ 	label: string;
+ }>();
++
++const setModelValue = (value: StyleValue) => {
++	if (value && value !== "auto" && (props.property === "width" || props.property === "height")) {
++		blockController.getSelectedBlocks().forEach((block) => block.ensureTextBox());
++	}
++	blockController.setStyle(props.property, value);
++};
+ </script>
+diff --git a/frontend/src/components/RotationHandler.vue b/frontend/src/components/RotationHandler.vue
+index 89f58f2..96eec42 100644
+--- a/frontend/src/components/RotationHandler.vue
++++ b/frontend/src/components/RotationHandler.vue
+@@ -7,6 +7,7 @@
+ 		class="pointer-events-auto absolute size-7 rounded-full"
+ 		:class="corner.positionClass"
+ 		:style="{ cursor: corner.cursor.value }"
++		:title="__('Girar elemento')"
+ 		@mousedown.stop.prevent="(ev) => handleRotate(ev, corner.baseAngle)" />
+ </template>
+ 
+@@ -64,6 +65,8 @@ const handleRotate = (ev: MouseEvent, baseAngle: number) => {
+ 	// the drag writes to the active state, so Escape must restore that same key
+ 	const rotateStyle = props.targetBlock.getActiveStyleProperty("rotate");
+ 	const startRotate = props.targetBlock.getStyle(rotateStyle, null, true);
++	const startDisplay = props.targetBlock.getNativeStyle("display");
++	let firstMove = true;
+ 	let lastCursorAngle: number | null = null;
+ 	const dragCursor = (angle: number) =>
+ 		getRotatedCursor(rotationCursorSvg, ancestorRotation + angle + baseAngle, "pointer");
+@@ -86,6 +89,10 @@ const handleRotate = (ev: MouseEvent, baseAngle: number) => {
+ 			previousPointerAngle = pointerAngle;
+ 			const finalRotation = mouseMoveEvent.shiftKey ? Math.round(rotation / 15) * 15 : Math.round(rotation);
+ 			currentRotation.value = finalRotation;
++			if (firstMove) {
++				props.targetBlock.ensureTextBox(props.target);
++				firstMove = false;
++			}
+ 			props.targetBlock.setActiveStyle("rotate", `${finalRotation}deg`);
+ 			// the cursor SVG only needs rebuilding when the rounded/snapped angle actually
+ 			// changes - most mousemove ticks land on the same value, especially while snapping
+@@ -94,7 +101,10 @@ const handleRotate = (ev: MouseEvent, baseAngle: number) => {
+ 				setDragCursor(dragCursor(finalRotation));
+ 			}
+ 		},
+-		onCancel: () => props.targetBlock.setStyle(rotateStyle, startRotate ?? null),
++		onCancel: () => {
++			props.targetBlock.setStyle(rotateStyle, startRotate ?? null);
++			props.targetBlock.setStyle("display", startDisplay ?? null);
++		},
+ 		onEnd: () => {
+ 			rotating.value = false;
+ 			emit("rotating", false);
+diff --git a/frontend/src/utils/blockPosition.ts b/frontend/src/utils/blockPosition.ts
+index 62e4b10..a650fbe 100644
+--- a/frontend/src/utils/blockPosition.ts
++++ b/frontend/src/utils/blockPosition.ts
+@@ -10,6 +10,7 @@ import {
+ 	type Side,
+ 	type StylePatch,
+ } from "@/utils/positionPins";
++import { getElementRotation, toLocalDelta } from "@/utils/rotation";
+ 
+ const PIN_PROPERTIES = [
+ 	"left",
+@@ -23,12 +24,39 @@ const PIN_PROPERTIES = [
+ 	"position",
+ ];
+ 
++const BREAKPOINTS = ["desktop", "tablet", "mobile"];
++const SIDES = ["left", "right", "top", "bottom"] as const;
++const CSS_DEFAULTS: Record<string, string> = { position: "static", translate: "none", transform: "none" };
++
++function narrowerBreakpoints() {
++	const active = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop";
++	return BREAKPOINTS.slice(BREAKPOINTS.indexOf(active) + 1);
++}
++
++// The existing CSS cascade is also used by the published page. Keep the previous
++// value at each narrower breakpoint only when the edit would change it.
++function preserveNarrowerStyles(block: Block, properties: styleProperty[], edit: () => void) {
++	const narrower = narrowerBreakpoints();
++	const before = narrower.map((breakpoint) => block.getStyles(breakpoint));
++	edit();
++	narrower.forEach((breakpoint, index) => {
++		const after = block.getStyles(breakpoint);
++		const overrides = block.getStyleMapForBreakpoint(breakpoint);
++		for (const property of properties) {
++			const name = String(property).split(":").pop() ?? "";
++			const fallback = CSS_DEFAULTS[name] ?? "auto";
++			const previous = before[index][property] ?? fallback;
++			if (previous !== (after[property] ?? fallback)) overrides[property] = previous;
++		}
++	});
++}
++
+ // Position edits for one block, at the active breakpoint and state. The Position panel,
+ // canvas drag, resize and duplicate all go through here, so the pins stay in step.
+ class BlockPosition {
+ 	constructor(
+ 		private block: Block,
+-		private element: HTMLElement | null = findBlockElement(block),
++		private element: HTMLElement | SVGElement | null = findBlockElement(block),
+ 	) {}
+ 
+ 	private read = (property: string) => this.block.getActiveStyleValue(property as styleProperty);
+@@ -54,18 +82,130 @@ class BlockPosition {
+ 		return Object.keys(patch).length > 0;
+ 	}
+ 
+-	// leaving Free or Fixed, the centring the pins wrote at any breakpoint would shift the block in flow
+-	dropCentering() {
+-		const breakpoints = {
+-			desktop: this.block.baseStyles,
+-			tablet: this.block.tabletStyles,
+-			mobile: this.block.mobileStyles,
++	setMode(mode: string) {
++		const previous = this.block.getStyle("position") || "static";
++		if (mode === previous) return;
++		if (mode === "absolute") {
++			this.placeFree();
++			return;
++		}
++
++		const edit = () => {
++			if (mode !== "fixed" && (previous === "absolute" || previous === "fixed")) {
++				const pins = this.pins;
++				if (pins.x.pin === "center" || pins.y.pin === "center") {
++					this.block.setStyle("translate", "none");
++				}
++				if (previous === "fixed" && mode !== "static") {
++					if (pins.x.pin === "center") this.block.setStyle("left", "auto");
++					if (pins.y.pin === "center") this.block.setStyle("top", "auto");
++				}
++			}
++			if (mode === "static" || (previous === "absolute" && mode !== "fixed")) {
++				for (const side of SIDES) this.block.setStyle(side, "auto");
++			}
++			this.block.setStyle("position", mode);
+ 		};
+-		Object.entries(breakpoints).forEach(([breakpoint, styles]) => {
+-			const pins = new BlockPins((property) => this.block.getStyle(property as styleProperty, breakpoint));
+-			const sides = [pins.x.pin === "center" && "left", pins.y.pin === "center" && "top"].filter(Boolean);
+-			if (pins.custom || !sides.length) return;
+-			[...sides, "translate"].forEach((property) => delete styles[property as styleProperty]);
++		if (previous === "absolute") {
++			preserveNarrowerStyles(this.block, ["position", ...SIDES, "translate"], edit);
++		} else {
++			edit();
++		}
++	}
++
++	// A drop switches to the existing Free (absolute) mode, using the containing
++	// block chosen by the editor. Probe its origin after removing the source from
++	// layout so flex/grid alignment and auto margins cannot jump on mouseup.
++	placeFree(dx = 0, dy = 0) {
++		const scale = useCanvasStore().activeCanvas?.canvasProps?.scale || 1;
++		if (this.block.getStyle("position") === "absolute") {
++			const container =
++				this.element instanceof HTMLElement ? this.element.offsetParent : this.element?.parentElement;
++			const { x, y } = toLocalDelta(dx / scale, dy / scale, getElementRotation(container ?? null));
++			this.startMove()(x, y);
++			return;
++		}
++		let parent = this.block.getParentBlock();
++		let parentElement = parent && findBlockElement(parent);
++		while (parent && parentElement && getComputedStyle(parentElement).display === "contents") {
++			parent = parent.getParentBlock();
++			parentElement = parent && findBlockElement(parent);
++		}
++		const parentPosition = parentElement ? getComputedStyle(parentElement).position : parent?.getStyle("position");
++		const anchorParent = parentPosition === "static" || !parentPosition;
++		const target = this.element;
++		const pins = this.pins;
++		const centered = pins.x.pin === "center" || pins.y.pin === "center";
++		let left = "auto";
++		let top = "auto";
++		let width: string | undefined;
++		let height: string | undefined;
++
++		if (target?.isConnected) {
++			const before = target.getBoundingClientRect();
++			const computed = getComputedStyle(target);
++			const beforeWidth = computed.width;
++			const beforeHeight = computed.height;
++			const inline = target.style.cssText;
++			const parentInline = parentElement?.style.cssText;
++			const rotation = getElementRotation(parentElement ?? null);
++			try {
++				if (anchorParent && parentElement) parentElement.style.position = "relative";
++				Object.assign(target.style, {
++					position: "absolute",
++					left: "0px",
++					top: "0px",
++					right: "auto",
++					bottom: "auto",
++				});
++				if (centered) target.style.translate = "none";
++				const origin = target.getBoundingClientRect();
++				const offset = toLocalDelta(
++					(before.left - origin.left + dx) / scale,
++					(before.top - origin.top + dy) / scale,
++					rotation,
++				);
++				left = `${Math.round(offset.x)}px`;
++				top = `${Math.round(offset.y)}px`;
++				target.style.left = left;
++				target.style.top = top;
++				if (!isSet(this.block.getStyle("width")) && computed.width !== beforeWidth && beforeWidth.endsWith("px")) {
++					width = target.style.width = beforeWidth;
++				}
++				if (!isSet(this.block.getStyle("height")) && computed.height !== beforeHeight && beforeHeight.endsWith("px")) {
++					height = target.style.height = beforeHeight;
++				}
++				// Changing auto sizes can also move the edge of a rotated block.
++				const after = target.getBoundingClientRect();
++				const correction = toLocalDelta(
++					(before.left + dx - after.left) / scale,
++					(before.top + dy - after.top) / scale,
++					rotation,
++				);
++				left = `${Math.round(parseFloat(left) + correction.x)}px`;
++				top = `${Math.round(parseFloat(top) + correction.y)}px`;
++			} finally {
++				target.style.cssText = inline;
++				if (anchorParent && parentElement) parentElement.style.cssText = parentInline ?? "";
++			}
++		}
++
++		if (anchorParent && parent) {
++			const container = parent;
++			preserveNarrowerStyles(container, ["position"], () => container.setStyle("position", "relative"));
++		}
++		const properties: styleProperty[] = ["position", ...SIDES, "translate"];
++		if (width) properties.push("width");
++		if (height) properties.push("height");
++		preserveNarrowerStyles(this.block, properties, () => {
++			this.block.setStyle("position", "absolute");
++			this.block.setStyle("left", left);
++			this.block.setStyle("top", top);
++			this.block.setStyle("right", "auto");
++			this.block.setStyle("bottom", "auto");
++			if (centered) this.block.setStyle("translate", "none");
++			if (width) this.block.setStyle("width", width);
++			if (height) this.block.setStyle("height", height);
+ 		});
+ 	}
+ 
+@@ -80,38 +220,68 @@ class BlockPosition {
+ 		const pins = this.snapshot();
+ 		const box = this.measure();
+ 		const shifts = (px: Record<Axis, number>) => ({ x: toShift(px.x, box?.x), y: toShift(px.y, box?.y) });
++		const narrower = this.block.getStyle("position") === "absolute" ? narrowerBreakpoints() : [];
++		const sideProperties = SIDES.map((side) => this.block.getActiveStyleProperty(side));
++		const savedPins = narrower.map((breakpoint) => {
++			const styles = this.block.getStyleMapForBreakpoint(breakpoint);
++			const values = sideProperties.map((side) => styles[side]);
++			return { styles, values };
++		});
+ 		return {
+ 			stretched: { x: pins.x.pin === "stretch", y: pins.y.pin === "stretch" },
+ 			centered: { x: pins.x.pin === "center", y: pins.y.pin === "center" },
+ 			resize: (startMove: Record<Axis, number>, growth: Record<Axis, number>) =>
+ 				this.apply(pins.resizeBy(shifts(startMove), shifts(growth), box)),
++			cancel: () => {
++				for (const { styles, values } of savedPins) {
++					sideProperties.forEach((side, index) => {
++						const value = values[index];
++						if (value === undefined) delete styles[side];
++						else styles[side] = value;
++					});
++				}
++			},
+ 		};
+ 	}
+ 
+ 	apply(patch: StylePatch) {
+-		Object.entries(patch).forEach(([property, value]) => {
+-			this.block.setActiveStyle(property as styleProperty, value);
+-			// clearing at tablet or mobile only drops the override, so a value a wider
+-			// breakpoint sets is overridden instead
+-			const neutral = property === "translate" ? "none" : "auto";
+-			const inherited = this.read(property);
+-			if (value === null && isSet(inherited) && inherited !== neutral) {
+-				this.block.setActiveStyle(property as styleProperty, neutral);
++		const edit = () => {
++			for (const [property, value] of Object.entries(patch)) {
++				this.block.setActiveStyle(property as styleProperty, value);
++				// Clearing a key alone would reveal the wider breakpoint's value.
++				const neutral = property === "translate" ? "none" : "auto";
++				const inherited = this.read(property);
++				if (value === null && isSet(inherited) && inherited !== neutral) {
++					this.block.setActiveStyle(property as styleProperty, neutral);
++				}
+ 			}
+-		});
++		};
++		if (this.block.getStyle("position") === "absolute") {
++			const properties = Object.keys(patch).map((property) =>
++				this.block.getActiveStyleProperty(property as styleProperty),
++			);
++			preserveNarrowerStyles(this.block, properties, edit);
++		} else {
++			edit();
++		}
+ 	}
+ 
+ 	// the block's box in its containing block: the parent's padding box for Free, the canvas
+ 	// frame (the window, once published) for Fixed
+ 	measure(): Box | null {
+ 		const element = this.element;
+-		const container = (element?.offsetParent || element?.closest(".canvas")) as HTMLElement | null;
++		const container = (
++			(element instanceof HTMLElement && element.offsetParent) ||
++			element?.closest(".canvas")
++		) as HTMLElement | null;
+ 		if (!element?.isConnected || !container) return null;
+ 		const style = getComputedStyle(element);
+ 		const px = (value: string) => parseFloat(value) || 0;
+ 		// offsetWidth rounds to whole px, and a text block given a rounded-down width wraps
+ 		const exact = (value: string, rounded: number) =>
+ 			(style.boxSizing === "border-box" && px(value)) || rounded;
++		const targetWidth = element instanceof HTMLElement ? element.offsetWidth : px(style.width);
++		const targetHeight = element instanceof HTMLElement ? element.offsetHeight : px(style.height);
+ 		const axisBox = (
+ 			start: string,
+ 			size: number,
+@@ -133,14 +303,14 @@ class BlockPosition {
+ 		return {
+ 			x: axisBox(
+ 				style.left,
+-				exact(style.width, element.offsetWidth),
++				exact(style.width, targetWidth),
+ 				container.clientWidth,
+ 				style.marginLeft,
+ 				style.marginRight,
+ 			),
+ 			y: axisBox(
+ 				style.top,
+-				exact(style.height, element.offsetHeight),
++				exact(style.height, targetHeight),
+ 				container.clientHeight,
+ 				style.marginTop,
+ 				style.marginBottom,
+@@ -154,10 +324,14 @@ class BlockPosition {
+ 	}
+ }
+ 
+-function findBlockElement(block: Block) {
+-	const breakpoint = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop";
+-	return document.querySelector<HTMLElement>(
+-		`.canvas [data-block-id="${block.blockId}"][data-breakpoint="${breakpoint}"]`,
++export function findBlockElement(
++	block: Block,
++	breakpoint = useCanvasStore().activeCanvas?.activeBreakpoint || "desktop",
++	uid?: string,
++) {
++	const identity = uid ? `[data-block-uid="${CSS.escape(uid)}"]` : `[data-block-id="${CSS.escape(block.blockId)}"]`;
++	return document.querySelector<HTMLElement | SVGElement>(
++		`.canvas .__builder_component__${identity}[data-breakpoint="${breakpoint}"]`,
+ 	);
+ }
+ 
+diff --git a/frontend/src/utils/useBlockEventHandlers.ts b/frontend/src/utils/useBlockEventHandlers.ts
+index 26bf433..bf94f04 100644
+--- a/frontend/src/utils/useBlockEventHandlers.ts
++++ b/frontend/src/utils/useBlockEventHandlers.ts
+@@ -4,6 +4,7 @@ import useCanvasStore from "@/stores/canvasStore";
+ import getBlockTemplate from "@/utils/blockTemplate";
+ import { getBlock, getBlockInfo, isBlock } from "@/utils/helpers";
+ import { isReorderable, startBlockReorder } from "@/utils/useBlockReorder";
++import { startFreePositionDrag } from "@/utils/useFreePositionDrag";
+ import { useEventListener } from "@vueuse/core";
+ import { nextTick } from "vue";
+ 
+@@ -38,11 +39,17 @@ export function useBlockEventHandlers(target: HTMLElement) {
+ 	// falls through to handleClick for selection.
+ 	function handleMouseDown(e: MouseEvent) {
+ 		if (e.button !== 0) return;
+-		if (!isBlock(e) || isEditable(e)) return;
++		const element = isBlock(e);
++		if (!element || isEditable(e)) return;
+ 		if (builderStore.mode !== "select" || builderStore.readOnlyMode) return;
+ 		const block = getBlock(e);
+-		if (!block || !isReorderable(block)) return;
+-		startBlockReorder(e, block, getBlockInfo(e).breakpoint);
++		if (!block) return;
++		const { breakpoint } = getBlockInfo(e);
++		if (e.metaKey) {
++			startFreePositionDrag(e, block, element as HTMLElement | SVGElement, breakpoint);
++		} else if (isReorderable(block)) {
++			startBlockReorder(e, block, breakpoint);
++		}
+ 	}
+ 
+ 	function handleClick(e: MouseEvent) {
+diff --git a/frontend/src/utils/useFreePositionDrag.ts b/frontend/src/utils/useFreePositionDrag.ts
+new file mode 100644
+index 0000000..84cfcba
+--- /dev/null
++++ b/frontend/src/utils/useFreePositionDrag.ts
+@@ -0,0 +1,95 @@
++import type Block from "@/block";
++import useCanvasStore from "@/stores/canvasStore";
++import BlockPosition, { findBlockElement } from "@/utils/blockPosition";
++import { setDragCursor, startDrag } from "@/utils/cursor";
++import { getElementRotation, toLocalDelta } from "@/utils/rotation";
++
++const DRAG_THRESHOLD = 4;
++
++export function startFreePositionDrag(
++	event: MouseEvent,
++	block: Block,
++	element: HTMLElement | SVGElement,
++	breakpoint: string,
++) {
++	const store = useCanvasStore();
++	const canvas = store.activeCanvas;
++	if (
++		event.button !== 0 ||
++		event.shiftKey ||
++		event.altKey ||
++		event.ctrlKey ||
++		!canvas ||
++		!block.getParentBlock()
++	) {
++		return;
++	}
++	if (store.isDragging || store.isMarqueeActive || canvas.canvasProps.panning || canvas.canvasProps.scaling) {
++		return;
++	}
++	if (element.getClientRects().length === 0) {
++		return;
++	}
++	event.preventDefault();
++
++	const { clientX, clientY } = event;
++	const scale = canvas.canvasProps.scale || 1;
++	const uid = element.dataset.blockUid;
++	let target = element;
++	let original = target.style.transform;
++	let transform = getComputedStyle(target).transform;
++	let rotation = getElementRotation(target);
++	let started = false;
++	let preview: string | undefined;
++
++	const getTarget = () => {
++		if (target.isConnected) return target;
++		// Closing an inline text editor can replace the block element mid-gesture.
++		const current = findBlockElement(block, breakpoint, uid);
++		if (!current) return null;
++		target = current;
++		original = target.style.transform;
++		transform = getComputedStyle(target).transform;
++		rotation = getElementRotation(target);
++		preview = undefined;
++		return target;
++	};
++
++	startDrag({
++		onMove(move) {
++			const dx = move.clientX - clientX;
++			const dy = move.clientY - clientY;
++			if (!started) {
++				if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG_THRESHOLD) return;
++				started = true;
++				store.isDragging = true;
++				setDragCursor("grabbing");
++			}
++			const current = getTarget();
++			if (!current) return;
++			// Move only the rendered element until release. Its space stays in the
++			// layout while dragging, and Escape does not write anything to history.
++			const { x, y } = toLocalDelta(dx / scale, dy / scale, rotation);
++			const suffix = transform === "none" ? "" : ` ${transform}`;
++			current.style.transform = `translate(${x}px, ${y}px)${suffix}`;
++			preview = current.style.transform;
++		},
++		onEnd(up) {
++			if (!started) return;
++			const current = getTarget();
++			if (current && current.style.transform === preview) current.style.transform = original;
++			store.isDragging = false;
++			if (!up || !current || canvas !== store.activeCanvas) return;
++
++			const suppressClick = (click: MouseEvent) => {
++				click.stopImmediatePropagation();
++				click.preventDefault();
++			};
++			document.addEventListener("click", suppressClick, { capture: true, once: true });
++			setTimeout(() => document.removeEventListener("click", suppressClick, true), 0);
++			canvas.setActiveBreakpoint(breakpoint);
++			new BlockPosition(block, current).placeFree(up.clientX - clientX, up.clientY - clientY);
++			store.selectBlock(block, null, false);
++		},
++	});
++}

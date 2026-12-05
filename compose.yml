@@ -1,0 +1,56 @@
+# Frappe Builder do kit: MariaDB, Redis e o bench (Frappe + Builder + mm_builder).
+# As portas ficam presas em 127.0.0.1. O acesso público passa pelo nginx do host
+# (nginx/frappe-builder.conf, gerado pelo instalar.sh).
+# Imagens fixadas por digest: a mesma instalação hoje e daqui a um ano.
+services:
+  mariadb:
+    restart: unless-stopped
+    image: mariadb@sha256:456709ab146585d6189da05669b84384518baecd83670c9e5221f8c20a47cf1e # mariadb:10.8
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --skip-innodb-read-only-compressed
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?defina no .env}
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      retries: 60
+    labels:
+      com.mindmaster.kit: frappe-builder-servidor
+    volumes:
+      - mariadb-data:/var/lib/mysql
+
+  redis:
+    restart: unless-stopped
+    image: redis@sha256:becdda6c7f4b3fb42e42fd7f120bbf5c54c4caaaf16f26da24e4563d2c1f0576 # redis:alpine
+    labels:
+      com.mindmaster.kit: frappe-builder-servidor
+
+  frappe:
+    restart: unless-stopped
+    image: frappe/bench@sha256:93610382b41464f65719784993488dc977203bd2c1083414714e3b5f9f0d4bda
+    command: bash /workspace/iniciar.sh
+    environment:
+      - SHELL=/bin/bash
+    working_dir: /home/frappe
+    depends_on:
+      - mariadb
+      - redis
+    labels:
+      com.mindmaster.kit: frappe-builder-servidor
+    volumes:
+      - .:/workspace:ro
+      - frappe-bench-data:/home/frappe
+    ports:
+      - 127.0.0.1:${PORTA_WEB:-8010}:8000
+      - 127.0.0.1:${PORTA_SOCKETIO:-9000}:9000
+
+volumes:
+  mariadb-data:
+    labels:
+      com.mindmaster.kit: frappe-builder-servidor
+  frappe-bench-data:
+    labels:
+      com.mindmaster.kit: frappe-builder-servidor

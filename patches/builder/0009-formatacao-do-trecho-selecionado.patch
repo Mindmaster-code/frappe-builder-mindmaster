@@ -1,0 +1,413 @@
+diff --git a/frontend/src/components/BuilderCanvas.vue b/frontend/src/components/BuilderCanvas.vue
+index de0124c..3bc0cc6 100644
+--- a/frontend/src/components/BuilderCanvas.vue
++++ b/frontend/src/components/BuilderCanvas.vue
+@@ -15,6 +15,7 @@
+ 		<BlockSnapGuides></BlockSnapGuides>
+ 		<div
+ 			ref="pageScroller"
++			data-canvas-scroller
+ 			:class="{
+ 				'absolute inset-0 flex flex-col overflow-auto pb-16 pt-20':
+ 					!canvasProps.freeNavigation,
+@@ -110,6 +111,11 @@
+ 			id="overlay"
+ 			ref="overlay"
+ 			@wheel="scrollFromOverlay" />
++		<div
++			ref="textToolbarOverlay"
++			data-text-formatting-overlay
++			class="absolute z-30"
++			@wheel="scrollFromOverlay" />
+ 		<div v-show="marquee.visible" class="pointer-events-none fixed z-[200]" :style="marqueeStyle" />
+ 		<DropIndicator />
+ 		<div
+@@ -218,6 +224,7 @@ const pageScroller = ref<HTMLElement | null>(null);
+ const breakpointToolbar = ref<HTMLElement | null>(null);
+ const showBlocks = ref(false);
+ const overlay = ref(null);
++const textToolbarOverlay = ref<HTMLElement | null>(null);
+ const blockStyles = reactive(new Map<string, string>());
+ 
+ const props = withDefaults(
+@@ -253,6 +260,7 @@ const {
+ const canvasProps = reactive({
+ 	freeNavigation: false,
+ 	overlayElement: null,
++	textToolbarElement: null as HTMLElement | null,
+ 	background: "#fff",
+ 	scale: 1,
+ 	translateX: 0,
+@@ -373,6 +381,7 @@ onMounted(() => {
+ 	const canvasContainerEl = canvasContainer.value as unknown as HTMLElement;
+ 	const canvasEl = canvas.value as unknown as HTMLElement;
+ 	canvasProps.overlayElement = overlay.value;
++	canvasProps.textToolbarElement = textToolbarOverlay.value;
+ 	setScaleAndTranslate();
+ 	showBlocks.value = true;
+ 	setupHistory();
+@@ -407,9 +416,7 @@ const handleClick = (ev: MouseEvent) => {
+ 	}
+ 
+ 	const target = document.elementFromPoint(ev.clientX, ev.clientY);
+-	// hack to ensure if click is on canvas-container
+-	// TODO: Still clears selection if space handlers are dragged over canvas-container
+-	if (target?.classList.contains("canvas-container")) {
++	if (target === pageScroller.value || target === canvas.value || target === canvasContainer.value) {
+ 		clearSelection();
+ 	}
+ };
+diff --git a/frontend/src/components/Controls/ColorPickerContent.vue b/frontend/src/components/Controls/ColorPickerContent.vue
+index d097ef7..646a12f 100644
+--- a/frontend/src/components/Controls/ColorPickerContent.vue
++++ b/frontend/src/components/Controls/ColorPickerContent.vue
+@@ -42,13 +42,14 @@
+ 				:style="{ background: color }"></div>
+ 			<EyeDropperIcon v-if="isSupported" class="text-ink-gray-7" @click="() => open()" />
+ 		</div>
+-		<Input
+-			v-if="showInput"
+-			type="text"
+-			class="mt-2 [&_input]:text-sm"
+-			:modelValue="displayValue"
+-			:placeholder="__('Set Color')"
+-			@update:modelValue="handleInputChange" />
++		<div v-if="showInput" class="mt-2" @keydown.enter.prevent="applyTypedColor">
++			<Input
++				type="text"
++				class="[&_input]:text-sm"
++				:modelValue="displayValue"
++				:placeholder="__('Set Color')"
++				@update:modelValue="handleInputChange" />
++		</div>
+ 	</div>
+ </template>
+ <script setup lang="ts">
+@@ -273,6 +274,10 @@ const handleInputChange = (color: string | null) => {
+ 	selectColor((getRGB(color) ?? color) as HashString);
+ };
+ 
++function applyTypedColor(event: KeyboardEvent) {
++	if (event.target instanceof HTMLInputElement) handleInputChange(event.target.value);
++}
++
+ const setColorSelectorPosition = (color: string) => {
+ 	if (!colorMapWidth.value || !colorMapHeight.value) return;
+ 	const { s, v } = HexToHSV(color as HashString);
+diff --git a/frontend/src/components/TextBlock.vue b/frontend/src/components/TextBlock.vue
+index da5f3f7..2563198 100644
+--- a/frontend/src/components/TextBlock.vue
++++ b/frontend/src/components/TextBlock.vue
+@@ -6,11 +6,11 @@
+ 			v-show="!editor && textContent"
+ 			@click="handleClick"></div>
+ 		<TextBlockBubbleMenu
+-			v-if="editor"
++			v-if="editor && canvasProps?.textToolbarElement"
+ 			:block="block"
+ 			:editor="editor"
+ 			:canvas-props="canvasProps"
+-			:overlay-element="overlayElement"
++			:overlay-element="canvasProps.textToolbarElement"
+ 			:is-editable="isEditable"
+ 			ref="bubbleMenu" />
+ 		<editor-content
+@@ -55,7 +55,6 @@ const canvasStore = useCanvasStore();
+ const dataChanged = ref(false);
+ const component = ref(null) as Ref<HTMLElement | null>;
+ const bubbleMenu = ref(null) as Ref<{ handleKeydown: (e: KeyboardEvent) => void } | null>;
+-const overlayElement = document.querySelector("#overlay") as HTMLElement;
+ let editor: Ref<Editor | null> = ref(null);
+ let selectionTriggered = false as boolean;
+ 
+@@ -197,23 +196,21 @@ const getInnerHTML = (editor: Editor | null) => {
+ 	if (!editor) {
+ 		return "";
+ 	}
+-	let innerHTML = editor.isEmpty ? "" : editor.getHTML();
+-	if (
+-		props.block.isHeader() &&
+-		!(
+-			editor.isActive("heading", { level: 1 }) ||
+-			editor.isActive("heading", { level: 2 }) ||
+-			editor.isActive("heading", { level: 3 })
+-		)
+-	) {
+-		innerHTML = editor?.getText();
+-	}
+-	// a lone attribute-less <p> wrapper is redundant inside the block's own tag
+-	// (and a block box inside inline elements like span/a breaks their layout)
++	const innerHTML = editor.isEmpty ? "" : editor.getHTML();
+ 	const doc = editor.state.doc;
++	// A heading block already supplies its outer tag. Keep the marks inside it.
++	if (props.block.isHeader() && doc.firstChild?.type.name === "paragraph") {
++		const template = document.createElement("template");
++		template.innerHTML = innerHTML;
++		const paragraphs = Array.from(template.content.children);
++		if (paragraphs.every((node) => node.tagName === "P")) {
++			return paragraphs.map((node) => node.innerHTML).join("<br>");
++		}
++	}
++	// A lone attribute-less paragraph wrapper is redundant inside the block's own tag.
+ 	const wrapped = innerHTML.match(/^<p>([\s\S]*)<\/p>$/);
+ 	if (doc.childCount === 1 && doc.firstChild?.type.name === "paragraph" && wrapped) {
+-		innerHTML = wrapped[1];
++		return wrapped[1];
+ 	}
+ 	return innerHTML;
+ };
+@@ -263,7 +260,11 @@ if (!props.preview) {
+ 										types: ["textStyle"],
+ 										attributes: {
+ 											style: {
+-												parseHTML: (element) => element.getAttribute("style"),
++												parseHTML: (element) => {
++											const node = element.cloneNode(false) as HTMLElement;
++											node.style.removeProperty("color");
++											return node.getAttribute("style") || null;
++										},
+ 												renderHTML: (attributes) => (attributes.style ? { style: attributes.style } : {}),
+ 											},
+ 										},
+@@ -329,8 +330,7 @@ const handleEscKey = () => {
+ 
+ const handleClickOutside = (e: MouseEvent) => {
+ 	const target = e.target as HTMLElement;
+-	// #overlay holds builder chrome (bubble menu). Using it is not leaving the block.
+-	if (target.closest("#overlay")) return;
++	if (target.closest("#overlay, [data-text-formatting-overlay]")) return;
+ 	// ignore the click that ends a text-tool draw
+ 	if (builderStore.mode === "text") return;
+ 	if (target.closest(".canvas-container")) {
+diff --git a/frontend/src/components/TextBlockBubbleMenu.vue b/frontend/src/components/TextBlockBubbleMenu.vue
+index ab93fd9..ae39d28 100644
+--- a/frontend/src/components/TextBlockBubbleMenu.vue
++++ b/frontend/src/components/TextBlockBubbleMenu.vue
+@@ -4,7 +4,7 @@
+ 		ref="menu"
+ 		:editor="editor"
+ 		:append-to="overlayElement"
+-		:options="{ strategy: 'absolute', placement: 'bottom' }"
++		:options="menuOptions"
+ 		:plugin-key="bubbleMenuPluginKey"
+ 		v-if="editor"
+ 		class="rounded-5 border border-outline-gray-3 bg-surface-base p-1 text-md text-ink-gray-9 shadow-2xl"
+@@ -42,52 +42,73 @@
+ 				@change="() => setLink(textLink, false)"></Input>
+ 		</div>
+ 		<div v-show="!settingLink" class="flex gap-1">
++			<div v-if="isEntireTextSelected" class="flex gap-1" role="group" :aria-label="__('Heading level')">
++				<button
++					type="button"
++					@click="setHeading(1)"
++					class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
++					:class="{ 'bg-surface-gray-3': block.getElement() === 'h1' }">
++					<code>H1</code>
++				</button>
++				<button
++					type="button"
++					@click="setHeading(2)"
++					class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
++					:class="{ 'bg-surface-gray-3': block.getElement() === 'h2' }">
++					<code>H2</code>
++				</button>
++				<button
++					type="button"
++					@click="setHeading(3)"
++					class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
++					:class="{ 'bg-surface-gray-3': block.getElement() === 'h3' }">
++					<code>H3</code>
++				</button>
++			</div>
+ 			<button
+-				@click="setHeading(1)"
+-				class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
+-				:class="{ 'bg-surface-gray-3': block.getElement() === 'h1' }">
+-				<code>H1</code>
+-			</button>
+-			<button
+-				@click="setHeading(2)"
+-				class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
+-				:class="{ 'bg-surface-gray-3': block.getElement() === 'h2' }">
+-				<code>H2</code>
+-			</button>
+-			<button
+-				@click="setHeading(3)"
+-				class="rounded-4 px-2 py-1 text-sm hover:bg-surface-gray-2"
+-				:class="{ 'bg-surface-gray-3': block.getElement() === 'h3' }">
+-				<code>H3</code>
+-			</button>
+-			<button
+-				v-show="!block.isHeader()"
+-				@click="editor?.chain().focus().toggleBold().run()"
++				type="button"
++				aria-label="Negrito"
++				title="Negrito"
++				:aria-pressed="editor.isActive('bold')"
++				@mousedown.prevent
++				@click="editor.chain().focus(undefined, { scrollIntoView: false }).toggleBold().run()"
+ 				class="rounded-4 px-2 py-1 hover:bg-surface-gray-2"
+ 				:class="{ 'bg-surface-gray-3': editor.isActive('bold') }">
+ 				<span class="lucide-bold h-3 w-3" aria-hidden="true" />
+ 			</button>
+ 			<button
+-				v-show="!block.isHeader()"
+-				@click="editor?.chain().focus().toggleItalic().run()"
++				type="button"
++				aria-label="Itálico"
++				title="Itálico"
++				:aria-pressed="editor.isActive('italic')"
++				@mousedown.prevent
++				@click="editor.chain().focus(undefined, { scrollIntoView: false }).toggleItalic().run()"
+ 				class="rounded-4 px-2 py-1 hover:bg-surface-gray-2"
+ 				:class="{ 'bg-surface-gray-3': editor.isActive('italic') }">
+ 				<span class="lucide-italic h-3 w-3" aria-hidden="true" />
+ 			</button>
+ 			<button
+-				v-show="!block.isHeader()"
+-				@click="editor?.chain().focus().toggleStrike().run()"
++				type="button"
++				aria-label="Tachado"
++				title="Tachado"
++				:aria-pressed="editor.isActive('strike')"
++				@mousedown.prevent
++				@click="editor.chain().focus(undefined, { scrollIntoView: false }).toggleStrike().run()"
+ 				class="rounded-4 px-2 py-1 hover:bg-surface-gray-2"
+ 				:class="{ 'bg-surface-gray-3': editor.isActive('strike') }">
+-				<span class="lucide-strikethrough size-4" />
++				<span class="lucide-strikethrough size-4" aria-hidden="true" />
+ 			</button>
+ 
+ 			<button
+-				v-show="!block.isHeader()"
+-				@click="editor?.chain().focus().toggleUnderline().run()"
++				type="button"
++				aria-label="Sublinhado"
++				title="Sublinhado"
++				:aria-pressed="editor.isActive('underline')"
++				@mousedown.prevent
++				@click="editor.chain().focus(undefined, { scrollIntoView: false }).toggleUnderline().run()"
+ 				class="rounded-4 px-2 py-1 hover:bg-surface-gray-2"
+ 				:class="{ 'bg-surface-gray-3': editor.isActive('underline') }">
+-				<span class="lucide-underline size-4" />
++				<span class="lucide-underline size-4" aria-hidden="true" />
+ 			</button>
+ 
+ 			<button
+@@ -102,7 +123,7 @@
+ 				:class="{ 'bg-surface-gray-3': editor.isActive('link') }">
+ 				<span class="lucide-link h-3 w-3" aria-hidden="true" />
+ 			</button>
+-			<div v-show="!block.isHeader()">
++			<div>
+ 				<ColorPicker
+ 					:modelValue="selectedColor"
+ 					@update:modelValue="setTextColor"
+@@ -111,11 +132,16 @@
+ 					:portal-to="menuElement"
+ 					placement="top">
+ 					<template #target>
+-						<button v-show="!block.isHeader()" class="rounded-4 px-2 py-1 hover:bg-surface-gray-2">
++						<button
++							type="button"
++							aria-label="Cor do texto"
++							title="Cor do texto"
++							class="rounded-4 px-2 py-1 hover:bg-surface-gray-2"
++							@mousedown.prevent
++							@click="openColorPicker">
+ 							<div class="p-1">
+ 								<div
+ 									class="h-4 w-4 rounded-4 shadow-sm"
+-									@click="openColorPicker"
+ 									:style="{
+ 										background:
+ 											editor?.isActive('textStyle') && editor?.getAttributes('textStyle').color
+@@ -125,13 +151,6 @@
+ 							</div>
+ 						</button>
+ 					</template>
+-					<template>
+-						<Input
+-							type="text"
+-							:modelValue="selectedColor"
+-							class="!w-32 text-sm"
+-							@update:modelValue="setTextColor" />
+-					</template>
+ 				</ColorPicker>
+ 			</div>
+ 		</div>
+@@ -143,11 +162,12 @@ import type Block from "@/block";
+ import ColorPicker from "@/components/Controls/ColorPicker.vue";
+ import Input from "@/components/Controls/Input.vue";
+ import { __ } from "@/translation";
++import { Selection } from "@tiptap/pm/state";
+ import type { Editor } from "@tiptap/vue-3";
+ import { BubbleMenu } from "@tiptap/vue-3/menus";
+ import { vOnClickOutside } from "@vueuse/components";
+ import { useTimeoutFn } from "@vueuse/core";
+-import { debounce, toast } from "frappe-ui";
++import { toast } from "frappe-ui";
+ import { computed, nextTick, ref, watch, type Ref } from "vue";
+ 
+ const props = defineProps<{
+@@ -168,6 +188,11 @@ const colorPicker = ref(null) as Ref<InstanceType<typeof ColorPicker> | null>;
+ 
+ // popover lives inside the menu so tiptap's focus check keeps the menu open
+ const menuElement = computed(() => menu.value?.$el);
++const menuOptions = computed(() => ({
++	strategy: "absolute" as const,
++	placement: "bottom" as const,
++	scrollTarget: props.overlayElement.parentElement?.querySelector<HTMLElement>("[data-canvas-scroller]") ?? undefined,
++}));
+ 
+ const isCanvasMoving = computed(() => Boolean(props.canvasProps?.panning || props.canvasProps?.scaling));
+ 
+@@ -234,22 +259,22 @@ const setHeading = (level: 1 | 2 | 3) => {
+ 	});
+ };
+ 
+-// Text color functionality
+-const isEntireTextSelected = () => {
+-	if (!props.editor) return false;
+-	const { from, to } = props.editor.state.selection;
+-	return from === 0 && to >= props.editor.state.doc.textContent.length;
+-};
++const isEntireTextSelected = computed(() => {
++	const { doc, selection } = props.editor.state;
++	return (
++		!selection.empty && selection.from <= Selection.atStart(doc).from && selection.to >= Selection.atEnd(doc).to
++	);
++});
+ 
+-const setTextColor = debounce((color: string | undefined) => {
+-	props.editor
+-		?.chain()
+-		.setColor(color as string)
+-		.run();
+-	if (isEntireTextSelected()) {
+-		props.block.setStyle("color", color || "");
++function setTextColor(color: string | null) {
++	const editor = props.editor;
++	if (!props.isEditable || editor.state.selection.empty) return;
++	if (color) {
++		editor.commands.setColor(color);
++	} else {
++		editor.commands.unsetColor();
+ 	}
+-}, 50);
++}
+ 
+ // Keyboard handling
+ const handleKeydown = (e: KeyboardEvent) => {
+diff --git a/frontend/src/types/Builder/BuilderCanvas.ts b/frontend/src/types/Builder/BuilderCanvas.ts
+index cd9dd5e..c6dd565 100644
+--- a/frontend/src/types/Builder/BuilderCanvas.ts
++++ b/frontend/src/types/Builder/BuilderCanvas.ts
+@@ -13,6 +13,7 @@ export interface BreakpointConfig {
+ export interface CanvasProps {
+ 	freeNavigation: boolean;
+ 	overlayElement: HTMLElement | null;
++	textToolbarElement: HTMLElement | null;
+ 	background: string;
+ 	scale: number;
+ 	translateX: number;

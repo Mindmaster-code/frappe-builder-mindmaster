@@ -1,0 +1,63 @@
+diff --git a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+index f26013c..798038e 100644
+--- a/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
++++ b/frontend/src/components/BlockPropertySections/ImageOptionsSection.ts
+@@ -1,12 +1,58 @@
+ import AttributePropertyControl from "@/components/Controls/AttributePropertyControl.vue";
++import OptionToggle from "@/components/Controls/OptionToggle.vue";
+ import ImageUploadInput from "@/components/ImageUploadInput.vue";
+ import blockController from "@/utils/blockController";
++import { expandBoxShorthand } from "@/utils/cssUtils";
+ import { getOptimizeButtonText, optimizeImage, shouldShowOptimizeButton } from "@/utils/imageUtils";
+ import { Button } from "frappe-ui";
+ import { computed } from "vue";
+ import { __ } from "@/translation";
+ 
++const imageAlignmentOptions = [
++	{ label: __("Alinhar à esquerda"), value: "left", icon: "lucide-align-left", hideLabel: true },
++	{ label: __("Centralizar imagem"), value: "center", icon: "lucide-align-center", hideLabel: true },
++	{ label: __("Alinhar à direita"), value: "right", icon: "lucide-align-right", hideLabel: true },
++];
++
++const getAlignableImage = () => {
++	const [block, secondBlock] = blockController.getSelectedBlocks();
++	if (!secondBlock && block?.isImage() && !block.isMovable() && block.getParentBlock()?.isContainer()) {
++		return block;
++	}
++};
++
++const getImageAlignment = () => {
++	const block = getAlignableImage();
++	if (!block) return;
++	const [, right, , left] = expandBoxShorthand(block.getSpacing("margin"));
++	if (left === "auto") return right === "auto" ? "center" : "right";
++	if (right === "auto") return "left";
++};
++
+ const imageOptionsSectionProperties = [
++	{
++		component: OptionToggle,
++		getProps: () => ({
++			label: __("Alinhamento"),
++			options: imageAlignmentOptions,
++			modelValue: getImageAlignment(),
++		}),
++		events: {
++			"update:modelValue": (alignment: string) => {
++				const block = getAlignableImage();
++				if (!block) return;
++				const display = block.getStyle("display");
++				if (!display || display === "inline" || display === "inline-block") {
++					block.setStyle("display", "block");
++				}
++				block.setStyle("marginLeft", alignment === "left" ? "0px" : "auto");
++				block.setStyle("marginRight", alignment === "right" ? "0px" : "auto");
++			},
++		},
++		condition: () => Boolean(getAlignableImage()),
++		searchKeyWords: "Image alignment, left, center, right, alinhamento, esquerda, centro, direita",
++		usedStyleProperties: ["margin-left", "margin-right"],
++	},
+ 	{
+ 		component: AttributePropertyControl,
+ 		getProps: () => {

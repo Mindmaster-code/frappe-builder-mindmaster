@@ -1,0 +1,126 @@
+diff --git a/frontend/src/components/BoxResizer.vue b/frontend/src/components/BoxResizer.vue
+index e2d5bd8..0729001 100644
+--- a/frontend/src/components/BoxResizer.vue
++++ b/frontend/src/components/BoxResizer.vue
+@@ -1,7 +1,10 @@
+ <template>
+-	<CursorTooltip v-if="resizing" :position="cursorPosition" :wide="!resizingFont">
++	<CursorTooltip v-if="resizing" :position="cursorPosition" :wide="!resizingFont && !resizingImageProportionally">
+ 		<template v-if="resizingFont">{{ fontSize }}</template>
+-		<template v-else>{{ targetWidth }} x {{ targetHeight }}</template>
++		<template v-else>
++			{{ targetWidth }} x {{ targetHeight }}
++			<template v-if="resizingImageProportionally"> · {{ __("Proporção mantida") }}</template>
++		</template>
+ 	</CursorTooltip>
+ 
+ 	<div
+@@ -10,7 +13,7 @@
+ 		class="pointer-events-auto absolute border-none bg-transparent"
+ 		:class="edge.positionClass"
+ 		:style="{ cursor: edge.cursor.value }"
+-		:title="edge.label"
++		:title="isImage ? `${edge.label} · ${imageResizeHint}` : edge.label"
+ 		@mousedown.stop.prevent="(ev) => handleResize(ev, edge.direction)">
+ 		<span
+ 			v-if="hasFontResize && !resizing"
+@@ -24,7 +27,7 @@
+ 		class="pointer-events-auto absolute h-[10px] w-[10px] rounded-full border-2 border-blue-400 bg-white before:absolute before:-inset-2 before:content-['']"
+ 		:class="[corner.positionClass, { 'border-purple-400': targetBlock.isExtendedFromComponent() }]"
+ 		:style="{ cursor: corner.cursor.value }"
+-		:title="hasFontResize ? __('Alterar tamanho da fonte') : undefined"
++		:title="cornerTitle"
+ 		v-show="!resizing"
+ 		@mousedown.stop.prevent="(ev) => handleResize(ev, corner, hasFontResize)" />
+ </template>
+@@ -52,6 +55,7 @@ const props = defineProps<{
+ const emit = defineEmits(["resizing"]);
+ const resizing = ref(false);
+ const resizingFont = ref(false);
++const resizingImageProportionally = ref(false);
+ const cursorPosition = ref({ x: 0, y: 0 });
+ let guides = null as unknown as ReturnType<typeof guidesTracker>;
+ 
+@@ -131,6 +135,12 @@ const corners = [
+ 
+ const hasFontResize = computed(() => props.targetBlock.isText() && !props.targetBlock.hasChildren());
+ const visibleCorners = computed(() => (hasFontResize.value ? corners.slice(-1) : corners));
++const isImage = computed(() => props.targetBlock.isImage());
++const imageResizeHint = __("Segure Shift para manter a proporção");
++const cornerTitle = computed(() => {
++	if (isImage.value) return imageResizeHint;
++	if (hasFontResize.value) return __("Alterar tamanho da fonte");
++});
+ 
+ watch(resizing, () => {
+ 	if (resizing.value) {
+@@ -174,6 +184,8 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection,
+ 	const ownRotation = parseFloat(getComputedStyle(target).rotate) || 0;
+ 	const blockStartWidth = props.targetBlock.getActiveStyleValue("width") as string;
+ 	const blockStartHeight = props.targetBlock.getActiveStyleValue("height") as string;
++	const widthProperty = props.targetBlock.getActiveStyleProperty("width");
++	const heightProperty = props.targetBlock.getActiveStyleProperty("height");
+ 	const startFontSize = fontSize.value || 0;
+ 	const startDisplay = props.targetBlock.getNativeStyle("display");
+ 	let firstMove = true;
+@@ -225,9 +237,26 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection,
+ 				firstMove = false;
+ 			}
+ 			// a centred block grows on both sides, so it grows twice as much to follow the pointer
+-			let widthMovement = horizontalMovement(horizontal, localX) * (pinned?.centered.x ? 2 : 1);
+-			let heightMovement = verticalMovement(vertical, localY) * (pinned?.centered.y ? 2 : 1);
+-			if (mouseMoveEvent.shiftKey && startWidth && startHeight) {
++			const widthFactor = pinned?.centered.x ? 2 : 1;
++			const heightFactor = pinned?.centered.y ? 2 : 1;
++			const widthDelta = horizontalMovement(horizontal, localX);
++			const heightDelta = verticalMovement(vertical, localY);
++			let widthMovement = widthDelta * widthFactor;
++			let heightMovement = heightDelta * heightFactor;
++			const keepProportion = mouseMoveEvent.shiftKey && startWidth > 0 && startHeight > 0;
++			const keepImageProportion = isImage.value && keepProportion;
++			if (keepImageProportion) {
++				// Project the pointer onto the path of the handle under uniform scaling.
++				const handleWidth = horizontal ? startWidth / widthFactor : 0;
++				const handleHeight = vertical ? startHeight / heightFactor : 0;
++				const growth =
++					(widthDelta * handleWidth + heightDelta * handleHeight) /
++					(handleWidth ** 2 + handleHeight ** 2);
++				const minimumGrowth = 1 / Math.min(startWidth, startHeight) - 1;
++				const constrainedGrowth = Math.max(growth, minimumGrowth);
++				widthMovement = startWidth * constrainedGrowth;
++				heightMovement = startHeight * constrainedGrowth;
++			} else if (keepProportion) {
+ 				const aspectRatio = startWidth / startHeight;
+ 				if (horizontal) {
+ 					heightMovement = (startWidth + widthMovement) / aspectRatio - startHeight;
+@@ -236,10 +265,20 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection,
+ 				}
+ 			}
+ 
+-			if ((horizontal || (mouseMoveEvent.shiftKey && vertical)) && !pinned?.stretched.x) {
++			if (resizingImageProportionally.value && !keepImageProportion) {
++				if (!horizontal && !pinned?.stretched.x) {
++					props.targetBlock.setStyle(widthProperty, startStyles.get(widthProperty) ?? null);
++				}
++				if (!vertical && !pinned?.stretched.y) {
++					props.targetBlock.setStyle(heightProperty, startStyles.get(heightProperty) ?? null);
++				}
++			}
++			resizingImageProportionally.value = keepImageProportion;
++
++			if ((horizontal || keepProportion) && !pinned?.stretched.x) {
+ 				setWidth(widthMovement, startWidth, blockStartWidth);
+ 			}
+-			if ((vertical || (mouseMoveEvent.shiftKey && horizontal)) && !pinned?.stretched.y) {
++			if ((vertical || keepProportion) && !pinned?.stretched.y) {
+ 				setHeight(heightMovement, startHeight, blockStartHeight);
+ 			}
+ 
+@@ -264,6 +303,7 @@ const handleResize = (ev: MouseEvent, { horizontal, vertical }: ResizeDirection,
+ 		},
+ 		onEnd: () => {
+ 			resizing.value = false;
++			resizingImageProportionally.value = false;
+ 			if (horizontal) guides.hideX();
+ 			if (vertical) guides.hideY();
+ 		},
