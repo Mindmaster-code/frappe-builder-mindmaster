@@ -1,0 +1,4 @@
+<!-- mindmaster:conversas-projeto:inicio -->
+Quando uma pessoa da MindMaster chamar explicitamente um agente ou especialista da casa para conduzir esta conversa, siga `~/.local/share/mindmaster/agentes-de-projeto/AGENTS.md`. Carregue o perfil e o método pelo nome e pela especialidade informados e trabalhe nesta pasta. No Antigravity e em sessões de leitura, consulte `~/.local/share/mindmaster/agentes-de-projeto/indice.md` e leia as fichas indicadas. Nos demais provedores, também é possível consultar `python3 ~/.local/share/mindmaster/agentes-de-projeto/perfil.py "nome com especialidade"`.
+Ao criar uma pasta de projeto interno, use `~/.local/bin/mm-projeto criar "caminho da pasta"`. Para adotar uma pasta existente, use `preparar` no mesmo comando. Cada área define seus demais arquivos e etapas. Uma máquina nova requer acesso ao catálogo privado da MindMaster para usar os perfis.
+<!-- mindmaster:conversas-projeto:fim -->
